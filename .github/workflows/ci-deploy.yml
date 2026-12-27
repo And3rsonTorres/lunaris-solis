@@ -1,4 +1,4 @@
-name: CI & Deploy (Lunaris + Solis)
+name: CI & Live Smoke (Lunaris + Solis)
 
 on:
   push:
@@ -44,55 +44,14 @@ jobs:
       - name: Production build check
         run: npm run build
 
-  deploy-lunaris:
-    name: Deploy Lunaris (Production)
-    needs: verify
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Deploy Lunaris to Vercel Production
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID_LUNARIS }}
-        run: npx vercel@latest deploy --prod --yes
-
-  deploy-solis:
-    name: Deploy Solis (Production)
-    needs: deploy-lunaris
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Deploy Solis to Vercel Production
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID_SOLIS }}
-        run: npx vercel@latest deploy --prod --yes
-
+  # Production deployments for Lunaris & Solis are handled automatically by Vercel Git integration.
   smoke-live:
     name: Live Production Smoke Test
-    needs: [deploy-solis]
+    needs: [verify]
     if: |
       always() && (
         github.event_name == 'schedule' ||
-        (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.deploy-solis.result == 'success')
+        github.event_name == 'workflow_dispatch'
       )
     runs-on: ubuntu-latest
     steps:
