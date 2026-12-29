@@ -55,6 +55,9 @@
 - [Deploy to Vercel](#-deploy-to-vercel)
 - [Local Development](#-local-development)
 - [Keyboard Shortcuts](#-keyboard-shortcuts-lunaris)
+- [Non-Goals](#-non-goals)
+- [Autonomy & Hands-Off Operations](#-autonomy--hands-off-operations)
+- [Known Limitations](#-known-limitations)
 - [Creator, Acknowledgments & License](#-creator-acknowledgments--license)
 
 ---
@@ -65,10 +68,10 @@ Both installable PWAs are built from this single repository via `NEXT_PUBLIC_APP
 
 | App | Mode & Default Theme | Purpose | Offline Manifest | Live App |
 | --- | --- | --- | --- | --- |
-| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight obsidian) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), `[[wikilink]]` vault, **Commonplace Highlights Hub**, **AI Book Wisdom**, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
-| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, sprint timers, live word milestones, stylometric coaching, Linked Lunaris Citations, gentle reminders, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
+| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight indigo) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), flat **Messy Vault**, **Commonplace Highlights Hub**, **AI Book Wisdom**, **Audio Briefings & RSS Podcasts**, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
+| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, sprint timers, live word milestones, stylometric coaching, **Podcast Studio & RSS Feeds**, Linked Lunaris Citations, gentle reminders, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
 
-Six additional built-in themes work across both apps: **Obsidian Classic**, **Obsidian OLED** (`#000000`), **Nord Polar**, **Dracula**, **Warm Sepia**, and **Clean Light**.
+Six additional built-in themes work across both apps: **Midnight Slate**, **Eclipse OLED** (`#000000`), **Nord Polar**, **Dracula**, **Warm Sepia**, and **Clean Light** (with automatic backward-compatible migration for legacy `obsidian-*` theme IDs).
 
 ---
 
@@ -76,9 +79,9 @@ Six additional built-in themes work across both apps: **Obsidian Classic**, **Ob
 
 ```mermaid
 flowchart LR
-  L["☾ Lunaris Reader<br/>(EPUB · PDF · Audio · Vault)"]
+  L["☾ Lunaris Reader<br/>(EPUB · PDF · Audio · RSS · Messy Vault)"]
   H["#reflect= URL Hash<br/>(client-only · scrubbed on arrival)"]
-  S["☀ Solis Studio<br/>(Focus Mode · Milestones · Coaching)"]
+  S["☀ Solis Studio<br/>(Focus Mode · Milestones · Podcasts)"]
   R["Book Details → Reflections &<br/>Vault → Commonplace Highlights"]
   T[("Optional BYOK Turso DB<br/>AES-256-GCM Ciphertext")]
   Q["OBSYNC2_ Encrypted QR<br/>(In-app camera / image scanner)"]
@@ -107,7 +110,7 @@ No account or cloud server is required to read, write, or hand off passages betw
 
 ### Mobile PWA Experience (Smart Same-Tab App Swap & Auto-Resume)
 
-| Lunaris Mobile Reader (Auto-Resume) | Solis Mobile Studio (3-Tab PWA Nav) |
+| Lunaris Mobile Reader (Auto-Resume) | Solis Mobile Studio (4-Tab PWA Nav) |
 | :---: | :---: |
 | ![Lunaris Mobile](docs/screenshots/lunaris-mobile.png) | ![Solis Mobile](docs/screenshots/solis-mobile.png) |
 
@@ -143,15 +146,20 @@ No account or cloud server is required to read, write, or hand off passages betw
 - **Audiobooks & Synced Transcripts:** Multi-part series auto-chaining, word-level seeking, 1-click quote extraction (`[[BookTitle#t=01:23]]`), pitch-preserving speed control, sleep timer, optional AI transcription, and MediaSession lockscreen controls.
 - **Comics & Manga (CBZ/CBR):** Client-side archive extraction with single- and double-page spread modes.
 
-### 📝 4. Obsidian-Compatible Markdown Vault
-- **Fast, Focused PKM:** Split preview Markdown editor, dockable Reader + Notes split mode, `[[wikilinks]]` autocomplete, Obsidian callouts (`> [!NOTE]`, `> [!QUOTE]`), `#tags`, and backlinks—kept lightweight with no heavy graph canvas.
-- **Knowledge Exports:** Generate Obsidian literature notes, daily reading logs (`Daily Reading Log - YYYY-MM-DD.md`), combined highlights & reflections `.md` files, spaced-repetition flashcards, or full vault `.zip` backups.
+### 📝 4. Messy Vault (Flat, Search-First Open Markdown)
+- **Zero Folder Anxiety:** Flat, search-first stream where highlights, rough reflections, `#tags`, and `[[Book]]` links live together without rigid PKM folder trees or a heavy graph canvas.
+- **Open Markdown Portability:** Split preview editor, dockable Reader + Notes split mode, `[[wikilinks]]` autocomplete, standard Markdown callouts (`> [!NOTE]`, `> [!QUOTE]`), backlinks, daily reading logs (`Daily Reading Log - YYYY-MM-DD.md`), combined highlights & reflections `.md` files, spaced-repetition flashcards, local disk folder sync, and full `.zip` backups.
 
-### ☀️ 5. Solis — Sunlit Atelier Writer Studio
-- **Gentle Daily Encouragement:** Context-aware welcome-back cards, daily writing sparks, 5-minute warm-up sprints, live word milestones (`25 / 100 / 250 / 500 words`), and post-save praise.
-- **Sunlit Focus Mode & Sprint Timer:** Distraction-free serif canvas with circular word-goal ring, 5/10/15/25/45-minute timers, and instant Sun/Moon toggle.
+### ☀️ 5. Solis — Sunlit Writing Studio
+- **Gentle Daily Encouragement & Reliable Notifications:** Context-aware welcome-back cards, daily writing sparks, live in-app **Notification Toast** banners (visible even under OS Do Not Disturb), Notification Health diagnostics, Quiet Hours, and `.ics` calendar alarm exports.
+- **Sunlit Focus Mode & Sprint Timer:** Distraction-free serif canvas with circular word-goal ring, 5/10/15/25/45-minute wall-clock timers, and instant Sun/Moon toggle.
 - **Stylometric Coaching & Critique Lens:** Live **Clarity**, **Cadence**, and **Voice** scoring, concise rewrite hints, and non-mutating CSS Custom Highlight API (`::highlight`) overlays for passive voice, hedges, and crutch words.
 - **Crash-Safe Auto-Save & Exports:** 600ms debounced multi-draft IndexedDB WIP saving, Linked Lunaris Citations Drawer, Daily Writing Quests, craft leveling (`Lv.1`–`Lv.10`), and 1-click `.md`, `.html`, and `Print / PDF` export.
+
+### 🎙️ 6. Audio Briefings, Podcast Studio & RSS Feeds
+- **AI Audio Reflections & Book Briefings:** Turn Solis drafts into **Deep Dive**, **Solo Essay**, or **Socratic** episodes, or generate Lunaris **Spoiler-Free "Previously On…"** catch-ups and 2-host **Book Club** discussions with editable scripts, Gemini 3.8 Fast Multi-Speaker WAV synthesis (or zero-key Web Speech fallback), and a persistent **`PodcastMiniPlayer`**.
+- **Follow Podcast RSS & Website Feeds (`Feeds` tab):** Subscribe to native podcast RSS feeds (Omny Studio, Apple, Substack, Libsyn) or paste any website URL for automatic RSS/Atom discovery, with OPML 2.0 import/export, stale-feed auto-retrieve, and unread **"New"** badges.
+- **Offline Listening, Synced Transcripts & Text-to-AI-Podcast:** Stream MP3s directly or download episodes into IndexedDB for full offline playback, read clickable `<podcast:transcript>` WebVTT/SRT cues, generate BYOK Gemini 4 Hydrogen takeaways or `gemini-transcribe-1` transcripts, **Reflect in Solis**, **Save to Vault**, or turn text-only blog RSS articles into AI podcasts in 1 tap.
 
 ---
 
@@ -161,13 +169,14 @@ Lunaris & Solis run in strict **Pure BYOK (Bring Your Own Key)** mode with zero 
 
 | Layer | Implementation |
 | --- | --- |
-| **Local Storage** | All books, notes, highlights, habits, and drafts live locally in IndexedDB (`idb-keyval`). |
+| **Local Storage** | All books, notes, highlights, habits, RSS caches, offline audio blobs, and drafts live locally in IndexedDB (`idb-keyval`). |
 | **Cloud Vault Sync (Optional)** | Direct browser connection to your own Turso libSQL database; `/api/vault-sync` returns `403` for mutations. |
 | **Client-Side E2EE** | Web Crypto `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (`600,000` iterations on v2, backward-compatible with v1) executed in Web Workers; binary books split into 512 KB chunks with per-chunk IVs and AAD. |
 | **Cross-Device Pairing** | Self-contained 10-minute expiring `OBSYNC2_` encrypted QR codes & `#sync=` hash links with in-app scanning (keeps standalone PWAs in isolated storage); legacy `/api/device-sync` returns `410 Gone`. |
-| **Optional Gemini AI** | `/api/gemini`, `/api/gemini/tts`, and `/api/gemini/transcribe` require the user's own Gemini API key (`401` without `userApiKey`); on-device `window.ai` and offline synthesis work with no key. |
-| **XSS & Archive Defense** | Native browser Sanitizer API (`setHTML()`) with lazy `DOMPurify` fallback, parse-time DOM pruning, and ZIP-bomb entry/size guards. |
-| **HTTP Isolation** | Dynamic SSR per-request nonce `Content-Security-Policy` (`src/proxy.ts` — `script-src 'self' 'nonce-…' 'strict-dynamic'`, zero `'unsafe-inline'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `COOP: same-origin-allow-popups`, `CORP: same-origin`, `Permissions-Policy: camera=(self), geolocation=(), microphone=(), payment=()`, and Fetch Metadata (`Sec-Fetch-Site`) API checks. |
+| **Optional Gemini AI** | `/api/gemini`, `/api/gemini/tts`, and `/api/gemini/transcribe` use the `@google/genai` Interactions API (`store: false`) and require your own Gemini API key (`401` without `userApiKey`); on-device `window.ai` and offline synthesis work with no key. |
+| **SSRF-Hardened RSS Proxy** | `/api/rss` enforces HTTPS-only, Fetch Metadata (`Sec-Fetch-Site`) isolation, DNS IP blocklist against private/loopback/link-local/metadata ranges across every redirect hop, 4 MB streaming feed prefix cap, and 20 MB audio proxy cap. |
+| **XSS & Archive Defense** | Native browser Sanitizer API (`setHTML()`) with lazy `DOMPurify` fallback, zero-`dangerouslySetInnerHTML` show notes rendering, parse-time DOM pruning, and ZIP-bomb entry/size guards. |
+| **HTTP Isolation** | Dynamic SSR per-request nonce `Content-Security-Policy` (`src/proxy.ts` — `script-src 'self' 'nonce-…' 'strict-dynamic'`, zero `'unsafe-inline'`; `media-src` & `img-src` allow `https:` for direct podcast streams/artwork), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `COOP: same-origin-allow-popups`, `CORP: same-origin`, `Permissions-Policy`, and Fetch Metadata API checks. |
 
 To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
@@ -179,10 +188,12 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 | --- | --- |
 | Framework | Next.js `16.4.6` (App Router, Turbopack, Dynamic SSR + `proxy.ts` Nonce CSP) & React `19.3` |
 | Styling | Tailwind CSS `4`, CSS custom properties, `@starting-style`, `::details-content`, Popover API, CSS Anchor Positioning |
+| AI & Audio | `@google/genai` Interactions API (`gemini-4-hydrogen`, `gemini-3.8-flash-tts`, `gemini-transcribe-1`), HTML5 Audio + MediaSession API |
 | Offline & Storage | IndexedDB (`idb-keyval`), Service Worker ([`public/sw.js`](public/sw.js) — `lunaris-solis-v0.7.0`), Web App Manifests |
-| Document & QR Engines | `pdfjs-dist` `6.5`, `JSZip`, `qrcode`, `jsqr` (lazy fallback), HTML5 Audio + MediaSession API |
+| Document & QR Engines | `pdfjs-dist` `6.5`, `JSZip`, `qrcode`, `jsqr` (lazy fallback) |
 | Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso), Web Crypto API (`AES-256-GCM` / `PBKDF2` 600k) in Web Workers |
 | Sanitization & Polyfills | Native `setHTML()` + lazy `dompurify`, `@oddbird/popover-polyfill`, `invokers-polyfill`, `input-switch-polyfill`, `temporal-polyfill` |
+| CI/CD & Testing | GitHub Actions (`@v7` workflows, sequential Vercel production deploys, weekly health-check cron), `tsx` unit suite (`tests/core.test.ts`), live smoke test (`scripts/smoke-live.mjs`) |
 | Icons | `lucide-react` + custom Lunaris & Solis SVG brand marks |
 
 <details>
@@ -190,24 +201,30 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ```text
 .
+├── .agent/rules/            # Workspace engineering rules (build-for-longevity.md)
+├── .github/workflows/       # CI/CD: typecheck, unit tests, build, Lunaris + Solis deploys & weekly smoke test
 ├── docs/screenshots/        # Desktop & mobile screenshots embedded in this README
 ├── public/
-│   ├── boot-init.js         # Nonced theme & Service Worker bootstrap (zero inline scripts)
+│   ├── boot-init.js         # Nonced theme migration & Service Worker bootstrap (zero inline scripts)
 │   ├── icons/               # Lunaris & Solis SVG PWA icons
 │   ├── manifest.webmanifest # Lunaris PWA manifest
 │   ├── writer-manifest.webmanifest # Solis standalone PWA manifest
 │   └── sw.js                # Controlled-update & notificationclick Service Worker (lunaris-solis-v0.7.0)
+├── scripts/
+│   └── smoke-live.mjs       # Live production verifier (CSP nonces, SW cache, BYOK 401s, SSRF 400, 410)
 ├── src/
 │   ├── proxy.ts             # Next.js 16 per-request cryptographic nonce CSP proxy
 │   ├── app/
-│   │   ├── api/             # BYOK Gemini endpoints, locked vault-sync, retired device-sync (410)
-│   │   ├── writer/          # Embedded /writer route for Solis when running Lunaris locally
-│   │   ├── globals.css      # Theme tokens & modern web primitive styles (.mwg-*)
+│   │   ├── api/             # BYOK Gemini Interactions routes, SSRF-hardened /api/rss, vault-sync, retired device-sync (410)
+│   │   ├── writer/          # Embedded /writer route + SSR metadata for Solis
+│   │   ├── globals.css      # Theme tokens (including midnight-slate & eclipse-oled) & modern web styles
 │   │   └── page.tsx         # Lunaris workspace root (switches to Solis when APP_MODE=writer)
-│   ├── components/          # Modular UI (readers, writing, notes, notifications, modals, pwa, habits, ai, layout)
-│   ├── lib/                 # Storage, crypto worker bridge, Turso client, AI wisdom, notifications, parsers, export, security
-│   ├── types/               # Shared TypeScript models (book, vault, writing, sync, habit, workspace)
+│   ├── components/          # Modular UI (audio/RSS, readers, writing, notes, notifications, modals, pwa, habits, ai, layout)
+│   ├── lib/                 # Storage, crypto worker, Turso client, RSS parser/SSRF guard, AI helpers, notifications, parsers
+│   ├── types/               # Shared TypeScript models (book, vault, writing, rss, sync, habit, workspace)
 │   └── workers/             # Dedicated Web Worker for AES-256-GCM encryption/decryption
+├── tests/
+│   └── core.test.ts         # Core unit & version/cache parity test suite (npm test)
 ├── LICENSE                  # MIT License
 └── SECURITY.md              # Threat model & private vulnerability reporting guide
 ```
@@ -255,6 +272,9 @@ Open `http://localhost:3000` for **Lunaris** and `http://localhost:3000/writer` 
 | `npm run build` | Build the optimized production bundle (Turbopack) |
 | `npm start` | Serve the compiled production build |
 | `npm run lint` | Run ESLint across the repository |
+| `npm test` | Run core unit & SW/version parity test suite (`tests/core.test.ts`) |
+| `npm run smoke:live` | Verify live Lunaris & Solis production CSP, SW, BYOK & SSRF guards |
+| `npm run check` | One-command full local check (`tsc --noEmit && npm test && npm run build`) |
 
 ---
 
