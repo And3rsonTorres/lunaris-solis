@@ -75,6 +75,7 @@ export async function POST(request: NextRequest) {
       typeof body?.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 8_000) : '';
     const wantsJson = body?.responseMimeType === 'application/json';
     const wantsStream = body?.stream === true && !wantsJson;
+    const enableWebSearch = body?.enableWebSearch === true;
     const rawLevel = body?.thinkingLevel;
     const thinkingLevel: ThinkingLevel =
       rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'high' ? rawLevel : 'low';
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
 
     const ai = new GoogleGenAI({
       apiKey: activeKey,
-      httpOptions: { timeout: 25_000 },
+      httpOptions: { timeout: enableWebSearch ? 45_000 : 25_000 },
     });
 
     // Optional SSE streaming path for progressive answers (e.g. Ask-Book AI)
@@ -105,6 +106,7 @@ export async function POST(request: NextRequest) {
               model: MODEL_CANDIDATES[0],
               input: prompt,
               ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+              ...(enableWebSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
               generation_config: {
                 thinking_level: thinkingLevel,
                 max_output_tokens: 32_768,
@@ -138,6 +140,53 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const extractWebSources = (outputs: unknown): Array<{ title: string; url: string }> => {
+      if (!Array.isArray(outputs)) return [];
+      const seen = new Set<string>();
+      const found: Array<{ title: string; url: string }> = [];
+      const pushUrl = (rawUrl: unknown, rawTitle: unknown) => {
+        if (typeof rawUrl !== 'string' || !/^https:\/\//i.test(rawUrl.trim())) return;
+        const cleanUrl = rawUrl.trim();
+        if (seen.has(cleanUrl) || found.length >= 8) return;
+        seen.add(cleanUrl);
+        let fallbackTitle = cleanUrl;
+        try {
+          fallbackTitle = new URL(cleanUrl).hostname.replace(/^www\./, '');
+        } catch {
+          // ignore
+        }
+        const title =
+          typeof rawTitle === 'string' && rawTitle.trim().length > 0
+            ? rawTitle.trim().slice(0, 120)
+            : fallbackTitle;
+        found.push({ title, url: cleanUrl });
+      };
+
+      for (const item of outputs) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        // Text annotations (url_citation)
+        if (Array.isArray(rec.annotations)) {
+          for (const ann of rec.annotations) {
+            if (ann && typeof ann === 'object') {
+              const a = ann as Record<string, unknown>;
+              pushUrl(a.url || a.uri, a.title);
+            }
+          }
+        }
+        // google_search_result items
+        if (rec.type === 'google_search_result' && Array.isArray(rec.result)) {
+          for (const r of rec.result) {
+            if (r && typeof r === 'object') {
+              const resRec = r as Record<string, unknown>;
+              pushUrl(resRec.url || resRec.uri, resRec.title);
+            }
+          }
+        }
+      }
+      return found;
+    };
+
     // Standard Interactions API call (no deprecated temperature/top_p/top_k; store: false for Pure BYOK privacy)
     let lastStatus = 502;
     for (const model of MODEL_CANDIDATES) {
@@ -148,6 +197,7 @@ export async function POST(request: NextRequest) {
             ? `${prompt}\n\nRespond with valid JSON only (no markdown fences).`
             : prompt,
           ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+          ...(enableWebSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
           generation_config: {
             thinking_level: thinkingLevel,
             // Gemini 4 Hydrogen shares one 1M window across input, thinking, and output; keep >= 32,768
@@ -158,12 +208,20 @@ export async function POST(request: NextRequest) {
 
         const text = (interaction.output_text || '').trim();
         if (text) {
+          const rawInteraction = interaction as unknown as {
+            outputs?: unknown;
+            response?: { outputs?: unknown };
+          };
+          const webSources = enableWebSearch
+            ? extractWebSources(rawInteraction.outputs ?? rawInteraction.response?.outputs)
+            : [];
           return applyApiSecurityHeaders(
             NextResponse.json({
               text,
               model,
               gateway: 'ai-studio',
               engineUsed: 'gemini',
+              ...(webSources.length > 0 ? { webSources } : {}),
             })
           );
         }

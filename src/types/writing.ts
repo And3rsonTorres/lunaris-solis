@@ -201,6 +201,12 @@ export interface PodcastTurn {
   endTime?: number;
 }
 
+export interface PodcastExternalSource {
+  title: string;
+  url: string;
+  kind: 'url' | 'web-search';
+}
+
 export interface PodcastShowNotes {
   coreThesis: string;
   keyInsights: string[];
@@ -211,6 +217,8 @@ export interface PodcastShowNotes {
   spoilerCapLabel?: string;
   /** Exact source provenance (e.g. "Grounded in 10.4k chars from Ch. 1–4 + 5 highlights") */
   groundingLabel?: string;
+  /** External web articles or live web-search citations woven into the episode */
+  externalSources?: PodcastExternalSource[];
 }
 
 export interface PodcastEpisode {

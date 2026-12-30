@@ -1,8 +1,24 @@
 import { Book } from '@/types/book';
-import { getBookBlob, getTranscript } from '@/lib/storage/idb';
+import { getBookBlob, getSettings, getTranscript, saveBookContent } from '@/lib/storage/idb';
 import { parseEpub } from '@/lib/parsers/epubParser';
 
 export type BookContextScope = 'up-to-progress' | 'recent-section' | 'full-book';
+
+export type BookLocalStatus = 'ready' | 'metadata-only' | 'audio-no-transcript';
+
+export interface BookAvailabilityInfo {
+  bookId: string;
+  status: BookLocalStatus;
+  detail: string;
+}
+
+export interface ExternalArticleContext {
+  id: string;
+  title: string;
+  url: string;
+  text: string;
+  charCount: number;
+}
 
 export interface ExtractedBookContext {
   bookId: string;
@@ -319,5 +335,165 @@ export async function extractBookContextForPodcast(
     text: fallbackText,
     charCount: fallbackText.length,
     grounded: false,
+  };
+}
+
+/**
+ * Fast IndexedDB check to detect whether a book has real extractable prose/transcript
+ * on this device or is currently metadata-only.
+ */
+export async function checkBookLocalAvailability(book: Book): Promise<BookAvailabilityInfo> {
+  try {
+    if (book.format === 'audio') {
+      const transcript = await getTranscript(book.id);
+      if (transcript?.cues && transcript.cues.length > 0) {
+        return {
+          bookId: book.id,
+          status: 'ready',
+          detail: `Transcript in DB (${transcript.cues.length} cues)`,
+        };
+      }
+      const blob = await getBookBlob(book.id, book.mimeType || 'audio/mpeg');
+      return {
+        bookId: book.id,
+        status: 'audio-no-transcript',
+        detail: blob
+          ? 'Audio file in DB, but no transcript yet'
+          : 'Metadata only (no local audio or transcript)',
+      };
+    }
+
+    const mime =
+      book.mimeType ||
+      (book.format === 'epub'
+        ? 'application/epub+zip'
+        : book.format === 'pdf'
+          ? 'application/pdf'
+          : 'text/plain');
+    const blob = await getBookBlob(book.id, mime);
+    if (blob && blob.size > 0) {
+      return {
+        bookId: book.id,
+        status: 'ready',
+        detail: `Full text in local DB (${(blob.size / (1024 * 1024)).toFixed(1)} MB)`,
+      };
+    }
+  } catch {
+    // Fall through to metadata-only
+  }
+
+  return {
+    bookId: book.id,
+    status: 'metadata-only',
+    detail:
+      book.cloudSyncStatus === 'synced'
+        ? 'Metadata only on this device · available in Turso DB'
+        : 'Metadata only · attach local file to unlock full-book context',
+  };
+}
+
+export async function checkBooksLocalAvailability(
+  books: Book[]
+): Promise<Record<string, BookAvailabilityInfo>> {
+  const entries = await Promise.all(
+    books.map(async (b) => [b.id, await checkBookLocalAvailability(b)] as const)
+  );
+  return Object.fromEntries(entries);
+}
+
+/**
+ * Hydrates a metadata-only book into local IndexedDB from a user-selected file.
+ */
+export async function hydrateBookFromLocalFile(bookId: string, file: File): Promise<void> {
+  if (!file || file.size === 0) {
+    throw new Error('Selected file is empty.');
+  }
+  await saveBookContent(bookId, file);
+}
+
+/**
+ * Hydrates a metadata-only book into local IndexedDB by pulling and decrypting
+ * its encrypted chunks from the user's configured Turso database.
+ */
+export async function hydrateBookFromTurso(
+  bookId: string,
+  onProgress?: (percent: number) => void
+): Promise<{ ok: boolean; error?: string }> {
+  const settings = await getSettings();
+  if (!settings.tursoUrl?.trim() || !settings.tursoAuthToken?.trim() || !settings.encryptionPassphrase?.trim()) {
+    return {
+      ok: false,
+      error: 'Turso DB sync is not configured in Settings. Attach the local book file instead.',
+    };
+  }
+
+  try {
+    const { getTursoClient, downloadEncryptedBookFromTurso } = await import('@/lib/turso/tursoClient');
+    const client = getTursoClient(settings.tursoUrl, settings.tursoAuthToken);
+    const downloaded = await downloadEncryptedBookFromTurso(
+      client,
+      bookId,
+      settings.encryptionPassphrase,
+      onProgress
+    );
+    if (!downloaded || downloaded.size === 0) {
+      return {
+        ok: false,
+        error: 'Book binary was not found in Turso DB. Attach the local file from your device.',
+      };
+    }
+    await saveBookContent(bookId, downloaded);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to pull book from Turso DB.',
+    };
+  }
+}
+
+/**
+ * Fetches and extracts clean readable prose from a public HTTPS article/essay/review URL
+ * via the SSRF-hardened /api/rss?mode=article proxy.
+ */
+export async function fetchExternalArticleForPodcast(
+  rawUrl: string,
+  maxChars = 6_000
+): Promise<ExternalArticleContext> {
+  const trimmed = rawUrl.trim();
+  if (!/^https:\/\//i.test(trimmed)) {
+    throw new Error('Only public HTTPS URLs are allowed for external podcast sources.');
+  }
+
+  const res = await fetch('/api/rss', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'article', url: trimmed }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Failed to fetch external source (HTTP ${res.status}).`);
+  }
+
+  const text = String(data?.text || '').trim().slice(0, maxChars);
+  if (text.length < 100) {
+    throw new Error('That page did not contain enough readable article text (it may require login or JS).');
+  }
+
+  let fallbackTitle = trimmed;
+  try {
+    fallbackTitle = new URL(trimmed).hostname.replace(/^www\./, '');
+  } catch {
+    // ignore
+  }
+  const title = String(data?.title || fallbackTitle).trim().slice(0, 120);
+
+  return {
+    id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title,
+    url: trimmed,
+    text,
+    charCount: text.length,
   };
 }

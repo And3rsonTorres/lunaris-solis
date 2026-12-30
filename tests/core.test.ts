@@ -17,6 +17,7 @@ import { buildSegmentsFromWordInfo, buildTtsInteractionsPayload } from '@/lib/ai
 import { normalizeWorkspaceTheme } from '@/types/workspace';
 import { getNotificationDiagnostics } from '@/lib/notifications/notificationEngine';
 import {
+  buildPodcastMarkdownExport,
   enforceTwoHostBalance,
   ensureDistinctHostVoices,
   filterSpoilerFreeHighlights,
@@ -232,6 +233,40 @@ test('Podcast script quality gate, speaker normalization & distinct host voice e
     minTurns: 8,
   });
   assert.equal(goodQuality.ok, true);
+
+  const exported = buildPodcastMarkdownExport({
+    id: 'pod-test-1',
+    appOrigin: 'lunaris',
+    title: 'Book Club: Attention & Craft',
+    format: 'book-club',
+    length: 'standard',
+    sourceIds: ['b1'],
+    sourceTitles: ['Deep Work'],
+    linkedHighlightIds: [],
+    hostAVoice: 'Kore',
+    hostBVoice: 'Puck',
+    hostAName: 'Nora',
+    hostBName: 'Theo',
+    turns: goodTurns,
+    showNotes: {
+      coreThesis: 'Deliberate focus beats shallow multitasking.',
+      keyInsights: ['Protect morning blocks.'],
+      blindSpots: ['Collaborative teams need async norms.'],
+      followUpPrompts: ['Audit your next week.'],
+      groundingLabel: 'Grounded in 9.2k chars (Ch. 1–4) · 1 external article · Live Web Research',
+      externalSources: [
+        { title: 'Essay on Deep Work', url: 'https://example.com/deep-work', kind: 'url' },
+        { title: 'Cal Newport Interview', url: 'https://example.com/interview', kind: 'web-search' },
+      ],
+    },
+    engineUsed: 'ai-gemini',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  assert.ok(exported.markdown.includes('Grounded in 9.2k chars'));
+  assert.ok(exported.markdown.includes('## Sources & Research'));
+  assert.ok(exported.markdown.includes('[Essay on Deep Work](https://example.com/deep-work)'));
+  assert.ok(exported.markdown.includes('(Web Research)'));
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

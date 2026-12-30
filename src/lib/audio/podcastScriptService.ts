@@ -2,6 +2,7 @@ import { Book, BookHighlight } from '@/types/book';
 import {
   PodcastAppOrigin,
   PodcastEpisode,
+  PodcastExternalSource,
   PodcastFormat,
   PodcastLength,
   PodcastShowNotes,
@@ -9,7 +10,10 @@ import {
   WritingEntry,
 } from '@/types/writing';
 import { callGeminiProxy } from '@/lib/ai/geminiClient';
-import { ExtractedBookContext } from '@/lib/audio/bookContextExtractor';
+import {
+  ExternalArticleContext,
+  ExtractedBookContext,
+} from '@/lib/audio/bookContextExtractor';
 
 export interface PodcastGenerationInput {
   appOrigin: PodcastAppOrigin;
@@ -21,6 +25,10 @@ export interface PodcastGenerationInput {
   books?: Book[];
   /** Real prose extracted deterministically from IndexedDB book blobs/transcripts */
   bookContexts?: ExtractedBookContext[];
+  /** Optional SSRF-safe fetched external web articles/essays/reviews */
+  externalArticles?: ExternalArticleContext[];
+  /** Opt-in live Google Search grounding (requires BYOK Gemini key; ignored on spoiler-free previously-on) */
+  enableWebSearch?: boolean;
   /** Explicitly selected highlights (already user-chosen or spoiler-filtered) */
   highlights?: BookHighlight[];
   /** Override 2-host vs solo mode for any format */
@@ -367,12 +375,35 @@ export async function generatePodcastEpisode(
     groundingParts.push(`${effectiveHighlights.length} highlight${effectiveHighlights.length === 1 ? '' : 's'}`);
   }
 
+  const externalArticles = (input.externalArticles || []).slice(0, 3);
+  if (externalArticles.length > 0) {
+    contextBlocks.push(
+      `External Web Articles & Research Sources:\n${externalArticles
+        .map(
+          (a, i) =>
+            `External Source ${i + 1} — "${a.title}" (${a.url}):\n${a.text.slice(0, 4_500)}`
+        )
+        .join('\n\n')}`
+    );
+    groundingParts.push(`${externalArticles.length} external article${externalArticles.length === 1 ? '' : 's'}`);
+  }
+
+  const useWebSearch = Boolean(input.enableWebSearch && input.format !== 'previously-on');
+  if (useWebSearch) {
+    groundingParts.push('Live Web Research');
+  }
+
   const groundingLabel =
     groundingParts.length > 0 ? `Grounded in ${groundingParts.join(' · ')}` : undefined;
 
   const spoilerRule =
     input.format === 'previously-on'
       ? `\nCRITICAL SPOILER RULE (${spoilerCapLabel || 'Spoiler-Free'}): NEVER reveal plot twists, endings, or ideas beyond the extracted chapters/pages below. Stay strictly within what the reader has already reached.\n`
+      : '';
+
+  const externalRule =
+    externalArticles.length > 0 || useWebSearch
+      ? `\nEXTERNAL CONTEXT & RESEARCH RULE: Synthesize the user's books/notes alongside ${externalArticles.length > 0 ? 'the provided external articles' : 'authoritative public context from live web search'}—draw sharp comparisons, historical/author context, or real-world counter-examples so it feels like a deeply researched podcast.\n`
       : '';
 
   const speakerRule = isTwoHost
@@ -394,7 +425,7 @@ HARD LENGTH & QUALITY REQUIREMENTS:
 - Total turns: ${turnTarget.min}–${turnTarget.max} turns.
 - Total spoken word count across all turns: AT LEAST ${turnTarget.minWords} words (${turnTarget.label} at a relaxed conversational pace). Short 100-word stubs are UNACCEPTABLE.
 - No markdown asterisks, no stage directions like "[laughs]" or "(pause)", no robotic "Let's read quote number 1".
-${spoilerRule}
+${spoilerRule}${externalRule}
 ${speakerRule}
 
 Source Material (ground EVERY insight and turn in concrete details from this text):
@@ -413,9 +444,30 @@ Return STRICT JSON with this exact shape:
   ]
 }`;
 
+  const mergeExternalSources = (
+    webSources?: Array<{ title: string; url: string }>
+  ): PodcastExternalSource[] | undefined => {
+    const seen = new Set<string>();
+    const merged: PodcastExternalSource[] = [];
+    for (const a of externalArticles) {
+      if (!seen.has(a.url)) {
+        seen.add(a.url);
+        merged.push({ title: a.title, url: a.url, kind: 'url' });
+      }
+    }
+    for (const w of webSources || []) {
+      if (w.url && /^https:\/\//i.test(w.url) && !seen.has(w.url) && merged.length < 10) {
+        seen.add(w.url);
+        merged.push({ title: w.title || w.url, url: w.url, kind: 'web-search' });
+      }
+    }
+    return merged.length > 0 ? merged : undefined;
+  };
+
   const parseEpisodeJson = (
     rawText: string,
-    engineUsed: 'ai-gemini' | 'ai-local'
+    engineUsed: 'ai-gemini' | 'ai-local',
+    webSources?: Array<{ title: string; url: string }>
   ): PodcastEpisode | null => {
     try {
       const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -466,6 +518,8 @@ Return STRICT JSON with this exact shape:
         ...books.map((b) => b.title),
       ];
 
+      const externalSources = mergeExternalSources(webSources);
+
       const showNotes: PodcastShowNotes = {
         coreThesis: cleanText(String(obj.coreThesis || ''), 300) || turns[0].text,
         keyInsights: toList(obj.keyInsights, [turns[0].text]),
@@ -477,6 +531,7 @@ Return STRICT JSON with this exact shape:
         ]),
         ...(spoilerCapLabel ? { spoilerCapLabel } : {}),
         ...(groundingLabel ? { groundingLabel } : {}),
+        ...(externalSources ? { externalSources } : {}),
       };
 
       return {
@@ -515,10 +570,11 @@ Return STRICT JSON with this exact shape:
         thinkingLevel: 'medium',
         maxOutputTokens: 16_384,
         responseMimeType: 'application/json',
+        enableWebSearch: useWebSearch,
         userApiKey: cleanKey,
       });
       if (res?.text) {
-        const ep = parseEpisodeJson(res.text, 'ai-gemini');
+        const ep = parseEpisodeJson(res.text, 'ai-gemini', res.webSources);
         if (ep) {
           const quality = validatePodcastScriptQuality(ep.turns, {
             twoHost: isTwoHost,
@@ -549,7 +605,7 @@ Return STRICT JSON with the exact same schema ("title", "coreThesis", "keyInsigh
               userApiKey: cleanKey,
             });
             if (retryRes?.text) {
-              const repaired = parseEpisodeJson(retryRes.text, 'ai-gemini');
+              const repaired = parseEpisodeJson(retryRes.text, 'ai-gemini', res.webSources);
               if (repaired && countEpisodeWords(repaired.turns) >= quality.wordCount) {
                 return repaired;
               }
@@ -895,6 +951,9 @@ export function buildPodcastMarkdownExport(episode: PodcastEpisode): {
   if (episode.showNotes.spoilerCapLabel) {
     lines.push(`> [!NOTE] ${episode.showNotes.spoilerCapLabel}`, '');
   }
+  if (episode.showNotes.groundingLabel) {
+    lines.push(`> [!INFO] ${episode.showNotes.groundingLabel}`, '');
+  }
 
   lines.push(
     '## Core Thesis',
@@ -908,10 +967,20 @@ export function buildPodcastMarkdownExport(episode: PodcastEpisode): {
     '',
     '## Follow-Up Prompts',
     ...episode.showNotes.followUpPrompts.map((p) => `- ${p}`),
-    '',
-    '## Transcript',
     ''
   );
+
+  if (episode.showNotes.externalSources && episode.showNotes.externalSources.length > 0) {
+    lines.push(
+      '## Sources & Research',
+      ...episode.showNotes.externalSources.map(
+        (s) => `- [${s.title}](${s.url}) (${s.kind === 'web-search' ? 'Web Research' : 'External Article'})`
+      ),
+      ''
+    );
+  }
+
+  lines.push('## Transcript', '');
 
   for (const turn of episode.turns) {
     lines.push(`**${turn.speakerName}**${fmtTime(turn.startTime)}: ${turn.text}`, '');

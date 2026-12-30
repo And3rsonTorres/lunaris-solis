@@ -21,6 +21,12 @@ import {
   X,
   Users,
   Rss,
+  AlertTriangle,
+  CloudDownload,
+  Upload,
+  Globe,
+  Link2,
+  ExternalLink,
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import {
@@ -40,9 +46,15 @@ import {
   generatePodcastEpisode,
 } from '@/lib/audio/podcastScriptService';
 import {
+  BookAvailabilityInfo,
   BookContextScope,
+  ExternalArticleContext,
   ExtractedBookContext,
+  checkBooksLocalAvailability,
   extractBookContextForPodcast,
+  fetchExternalArticleForPodcast,
+  hydrateBookFromLocalFile,
+  hydrateBookFromTurso,
 } from '@/lib/audio/bookContextExtractor';
 import {
   PODCAST_VOICES,
@@ -144,6 +156,19 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   );
   const [selectedHighlightIds, setSelectedHighlightIds] = useState<string[]>([]);
   const [showHighlightPicker, setShowHighlightPicker] = useState(false);
+
+  // Local DB availability check (detect metadata-only books) & one-click DB hydration
+  const [bookAvailability, setBookAvailability] = useState<Record<string, BookAvailabilityInfo>>({});
+  const [hydratingBookId, setHydratingBookId] = useState<string | null>(null);
+  const [hydratePercent, setHydratePercent] = useState<number | null>(null);
+  const attachFileInputRef = useRef<HTMLInputElement | null>(null);
+  const attachTargetBookIdRef = useRef<string | null>(null);
+
+  // External podcast sources (SSRF-hardened article URLs + opt-in Gemini Live Web Search)
+  const [externalArticles, setExternalArticles] = useState<ExternalArticleContext[]>([]);
+  const [externalUrlInput, setExternalUrlInput] = useState('');
+  const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [enableWebSearch, setEnableWebSearch] = useState(false);
 
   // Generation / Rendering status
   const [isGeneratingScript, setIsGeneratingScript] = useState(false);
@@ -496,6 +521,8 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
         drafts: chosenDrafts,
         books: chosenBooks,
         bookContexts,
+        externalArticles,
+        enableWebSearch: enableWebSearch && format !== 'previously-on',
         highlights: chosenHighlights,
         hostAVoice: distinctVoices.hostAVoice,
         hostBVoice: distinctVoices.hostBVoice,
@@ -519,6 +546,105 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       setErrorMessage((err as Error)?.message || 'Failed to generate podcast script.');
     } finally {
       setIsGeneratingScript(false);
+    }
+  };
+
+  // Detect metadata-only books in local IndexedDB whenever the visible book list changes
+  const refreshBookAvailability = useCallback(async () => {
+    if (isSolis || books.length === 0) return;
+    const map = await checkBooksLocalAvailability(books.slice(0, 12));
+    setBookAvailability(map);
+  }, [books, isSolis]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (isSolis || books.length === 0) return;
+    void checkBooksLocalAvailability(books.slice(0, 12)).then((map) => {
+      if (!cancelled) setBookAvailability(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [books, isSolis]);
+
+  const selectedMetadataOnlyBooks = useMemo(() => {
+    if (isSolis) return [];
+    return books
+      .filter((b) => selectedBookIds.includes(b.id))
+      .filter((b) => {
+        const info = bookAvailability[b.id];
+        return info && info.status !== 'ready';
+      });
+  }, [books, selectedBookIds, bookAvailability, isSolis]);
+
+  const handlePullBookFromTurso = async (book: Book) => {
+    setErrorMessage(null);
+    setHydratingBookId(book.id);
+    setHydratePercent(1);
+    setStatusMessage(`Pulling "${book.title}" from Turso DB into local storage…`);
+    try {
+      const res = await hydrateBookFromTurso(book.id, (pct) => setHydratePercent(pct));
+      if (!res.ok) {
+        setErrorMessage(res.error || 'Could not pull book from Turso DB.');
+        setStatusMessage(null);
+      } else {
+        await refreshBookAvailability();
+        setStatusMessage(`"${book.title}" is now cached in local DB — full chapter extraction unlocked.`);
+      }
+    } finally {
+      setHydratingBookId(null);
+      setHydratePercent(null);
+    }
+  };
+
+  const handleTriggerAttachLocalFile = (bookId: string) => {
+    attachTargetBookIdRef.current = bookId;
+    attachFileInputRef.current?.click();
+  };
+
+  const handleLocalFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetId = attachTargetBookIdRef.current;
+    e.target.value = '';
+    if (!file || !targetId) return;
+    setErrorMessage(null);
+    setHydratingBookId(targetId);
+    try {
+      await hydrateBookFromLocalFile(targetId, file);
+      await refreshBookAvailability();
+      const targetTitle = books.find((b) => b.id === targetId)?.title || 'Book';
+      setStatusMessage(`Saved "${file.name}" to local DB for "${targetTitle}" — full text extraction ready.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to save file to local DB.');
+    } finally {
+      setHydratingBookId(null);
+    }
+  };
+
+  const handleAddExternalUrl = async () => {
+    const trimmed = externalUrlInput.trim();
+    if (!trimmed) return;
+    if (externalArticles.length >= 3) {
+      setErrorMessage('You can attach up to 3 external article URLs per episode.');
+      return;
+    }
+    if (externalArticles.some((a) => a.url === trimmed)) {
+      setExternalUrlInput('');
+      return;
+    }
+    setErrorMessage(null);
+    setIsFetchingUrl(true);
+    try {
+      const article = await fetchExternalArticleForPodcast(trimmed);
+      setExternalArticles((prev) => [...prev, article]);
+      setExternalUrlInput('');
+      setStatusMessage(
+        `Added external source "${article.title}" (${(article.charCount / 1000).toFixed(1)}k chars extracted).`
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not fetch external URL.');
+    } finally {
+      setIsFetchingUrl(false);
     }
   };
 
@@ -964,9 +1090,12 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 )}
                 {books.slice(0, 8).map((b) => {
                   const checked = selectedBookIds.includes(b.id);
+                  const avail = bookAvailability[b.id];
+                  const isMetaOnly = avail && avail.status !== 'ready';
                   return (
                     <label
                       key={b.id}
+                      title={avail?.detail || b.title}
                       className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer text-[11px] transition-colors ${
                         checked
                           ? 'bg-[var(--accent)]/15 border-[var(--accent)]/50 text-[var(--text-normal)]'
@@ -983,16 +1112,203 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                           )
                         }
                       />
-                      <span className="truncate max-w-[180px]">{b.title}</span>
+                      <span className="truncate max-w-[165px]">{b.title}</span>
                       <span className="text-[10px] font-mono opacity-60">
                         {Math.round((b.progress || 0) * 100)}%
                       </span>
+                      {avail && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                            isMetaOnly
+                              ? 'bg-amber-950/60 text-amber-300 border border-amber-700/40'
+                              : 'bg-emerald-950/50 text-emerald-300 border border-emerald-700/35'
+                          }`}
+                        >
+                          {avail.status === 'ready'
+                            ? 'In DB'
+                            : avail.status === 'audio-no-transcript'
+                              ? 'No Transcript'
+                              : 'Meta Only'}
+                        </span>
+                      )}
                     </label>
                   );
                 })}
               </div>
+
+              {/* Hidden file picker for hydrating a metadata-only book into local IndexedDB */}
+              <input
+                ref={attachFileInputRef}
+                type="file"
+                accept=".epub,.pdf,.md,.txt,application/epub+zip,application/pdf,text/plain,text/markdown"
+                className="hidden"
+                onChange={(e) => void handleLocalFileSelected(e)}
+              />
+
+              {/* Metadata-Only Book Warning & One-Click DB Hydration */}
+              {selectedMetadataOnlyBooks.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-950/30 border border-amber-700/45 space-y-2">
+                  <div className="flex items-start gap-2 text-[11px] text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        Metadata-Only Book Detected ({selectedMetadataOnlyBooks.length})
+                      </div>
+                      <p className="text-[11px] text-amber-200/80">
+                        Full book text isn&apos;t in this device&apos;s IndexedDB yet, so hosts can only see metadata/highlights.
+                        Pull it into local DB or enable External Sources below for a real deep discussion.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {selectedMetadataOnlyBooks.map((b) => {
+                      const info = bookAvailability[b.id];
+                      const busy = hydratingBookId === b.id;
+                      return (
+                        <div
+                          key={b.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)]/80 border border-[var(--border-subtle)] text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-[var(--text-normal)] truncate block max-w-[220px]">
+                              {b.title}
+                            </span>
+                            <span className="text-[10px] text-[var(--text-faint)]">
+                              {info?.detail}
+                            </span>
+                          </div>
+                          {info?.status === 'metadata-only' && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handlePullBookFromTurso(b)}
+                                className="px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-[10px] font-medium flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {busy && hydratePercent !== null ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <CloudDownload className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>
+                                  {busy && hydratePercent !== null
+                                    ? `Pulling ${hydratePercent}%`
+                                    : 'Pull from Turso DB'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleTriggerAttachLocalFile(b.id)}
+                                className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] text-[10px] font-medium flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <Upload className="w-3 h-3" aria-hidden="true" />
+                                <span>Attach Local File</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </>
           )}
+
+          {/* External Sources & Live Web Research (Opt-In Podcast Research Desk) */}
+          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[var(--text-normal)] flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                <span>External Sources &amp; Web Research (Optional)</span>
+              </span>
+              <label
+                className={`flex items-center gap-1.5 text-[11px] ${
+                  !geminiApiKey?.trim() || format === 'previously-on'
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'cursor-pointer'
+                }`}
+                title={
+                  format === 'previously-on'
+                    ? 'Live Web Search is disabled on Spoiler-Free "Previously On…" to prevent spoilers.'
+                    : !geminiApiKey?.trim()
+                      ? 'Add your BYOK Gemini key in Settings to enable Live Web Research.'
+                      : 'Let Gemini 4 search the live web for author context, reviews, and related ideas.'
+                }
+              >
+                <input
+                  type="checkbox"
+                  disabled={!geminiApiKey?.trim() || format === 'previously-on'}
+                  checked={enableWebSearch && format !== 'previously-on'}
+                  onChange={(e) => setEnableWebSearch(e.target.checked)}
+                />
+                <span className="text-[var(--text-muted)]">Live Web Research (Google Search)</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Link2
+                  className="w-3.5 h-3.5 text-[var(--text-faint)] absolute left-2.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  type="url"
+                  value={externalUrlInput}
+                  onChange={(e) => setExternalUrlInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddExternalUrl();
+                    }
+                  }}
+                  placeholder="Paste an HTTPS article, review, essay, or Wikipedia URL to weave in…"
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)] placeholder:text-[var(--text-faint)]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={isFetchingUrl || !externalUrlInput.trim() || externalArticles.length >= 3}
+                onClick={() => void handleAddExternalUrl()}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-normal)] flex items-center gap-1 disabled:opacity-45 shrink-0"
+              >
+                {isFetchingUrl ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>Add URL</span>
+              </button>
+            </div>
+
+            {externalArticles.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {externalArticles.map((art) => (
+                  <span
+                    key={art.id}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--accent)]/12 border border-[var(--accent)]/35 text-[10px] text-[var(--text-normal)]"
+                  >
+                    <Globe className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+                    <span className="truncate max-w-[180px]">{art.title}</span>
+                    <span className="font-mono text-[var(--text-faint)]">
+                      {(art.charCount / 1000).toFixed(1)}k
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExternalArticles((prev) => prev.filter((item) => item.id !== art.id))
+                      }
+                      aria-label={`Remove ${art.title}`}
+                      className="hover:text-rose-400"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Optional Selectable Highlights Drawer */}
           {suggestedHighlights.length > 0 && (
@@ -1332,8 +1648,15 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
               {/* Show Notes & Selectable Follow-Up Angles */}
               <div className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-4 space-y-3">
-                <div className="font-semibold text-[11px] uppercase tracking-wider text-[var(--text-faint)]">
-                  Show Notes &amp; Insights
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-[11px] uppercase tracking-wider text-[var(--text-faint)]">
+                    Show Notes &amp; Insights
+                  </div>
+                  {activeEpisode.showNotes.groundingLabel && (
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
+                      {activeEpisode.showNotes.groundingLabel}
+                    </span>
+                  )}
                 </div>
 
                 <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
@@ -1362,6 +1685,30 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                     </ul>
                   </div>
                 </div>
+
+                {activeEpisode.showNotes.externalSources &&
+                  activeEpisode.showNotes.externalSources.length > 0 && (
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                      <div className="text-[10px] font-mono uppercase text-[var(--text-faint)] flex items-center gap-1">
+                        <Globe className="w-3 h-3" aria-hidden="true" />
+                        <span>Sources &amp; Research</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeEpisode.showNotes.externalSources.map((src, idx) => (
+                          <a
+                            key={`${src.url}-${idx}`}
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] text-[var(--accent)]"
+                          >
+                            <span className="truncate max-w-[200px]">{src.title}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                 {/* User-Selectable Follow-Up Angle */}
                 {activeEpisode.showNotes.followUpPrompts.length > 0 && (

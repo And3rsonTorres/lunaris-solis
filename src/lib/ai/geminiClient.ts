@@ -12,6 +12,8 @@ export interface GeminiProxyRequest {
   maxOutputTokens?: number;
   responseMimeType?: 'application/json';
   thinkingLevel?: 'low' | 'medium' | 'high';
+  /** Opt-in live Google Search grounding via Interactions API */
+  enableWebSearch?: boolean;
   userApiKey?: string;
 }
 
@@ -20,6 +22,7 @@ export interface GeminiProxyResponse {
   model: string;
   gateway: 'ai-studio' | 'vertex-express';
   engineUsed: 'gemini';
+  webSources?: Array<{ title: string; url: string }>;
 }
 
 export async function checkServerGeminiAvailable(): Promise<boolean> {
@@ -56,6 +59,9 @@ export async function callGeminiProxy(
         model: data.model || 'gemini-4-hydrogen',
         gateway: data.gateway || 'ai-studio',
         engineUsed: 'gemini',
+        ...(Array.isArray(data.webSources) && data.webSources.length > 0
+          ? { webSources: data.webSources }
+          : {}),
       };
     }
     return null;
