@@ -9,6 +9,7 @@ import {
   WritingEntry,
 } from '@/types/writing';
 import { callGeminiProxy } from '@/lib/ai/geminiClient';
+import { ExtractedBookContext } from '@/lib/audio/bookContextExtractor';
 
 export interface PodcastGenerationInput {
   appOrigin: PodcastAppOrigin;
@@ -18,8 +19,12 @@ export interface PodcastGenerationInput {
   drafts?: Array<{ id: string; title: string; content: string }>;
   /** Lunaris selected books (1 for previously-on; 1-3 for book-club) */
   books?: Book[];
+  /** Real prose extracted deterministically from IndexedDB book blobs/transcripts */
+  bookContexts?: ExtractedBookContext[];
   /** Explicitly selected highlights (already user-chosen or spoiler-filtered) */
   highlights?: BookHighlight[];
+  /** Override 2-host vs solo mode for any format */
+  twoHostOverride?: boolean;
   hostAVoice?: string;
   hostBVoice?: string;
   hostAName?: string;
@@ -42,7 +47,7 @@ export const FORMAT_META: Record<
   'deep-dive': {
     label: 'Two-Host Deep Dive',
     shortLabel: 'Deep Dive',
-    description: 'Two hosts riff on your ideas, draw hidden connections, and surface blind spots.',
+    description: 'Two hosts unpack your ideas, draw hidden connections, and challenge blind spots.',
     twoHost: true,
     defaultHostA: 'Maya',
     defaultHostB: 'Leo',
@@ -66,28 +71,145 @@ export const FORMAT_META: Record<
   'previously-on': {
     label: 'Previously On… (Spoiler-Free)',
     shortLabel: 'Previously On…',
-    description: 'Calm 1–2 min catch-up strictly capped at your current reading position — zero spoilers.',
-    twoHost: false,
-    defaultHostA: 'Lunaris Guide',
-    defaultHostB: 'Lunaris Guide',
+    description: 'Insightful 2-host catch-up grounded in the exact chapters you read — zero spoilers.',
+    twoHost: true,
+    defaultHostA: 'Nora',
+    defaultHostB: 'Theo',
   },
   'book-club': {
     label: 'Two-Host Book Club',
     shortLabel: 'Book Club',
-    description: 'Two hosts synthesize themes, highlights, and tensions across 1–3 books you read.',
+    description: 'Two hosts debate core arguments, real passages, and tensions across 1–3 books.',
     twoHost: true,
     defaultHostA: 'Nora',
     defaultHostB: 'Theo',
   },
 };
 
-const LENGTH_TURN_TARGETS: Record<PodcastLength, { min: number; max: number; label: string }> = {
-  short: { min: 6, max: 8, label: '~2 min' },
-  standard: { min: 10, max: 14, label: '~5 min' },
-  deep: { min: 16, max: 20, label: '~8–10 min' },
+export const LENGTH_TURN_TARGETS: Record<
+  PodcastLength,
+  { min: number; max: number; minWords: number; label: string }
+> = {
+  short: { min: 8, max: 10, minWords: 340, label: '~2.5–3 min' },
+  standard: { min: 12, max: 16, minWords: 720, label: '~5–6 min' },
+  deep: { min: 18, max: 24, minWords: 1200, label: '~8–10 min' },
 };
 
-function cleanText(raw: string, maxLen = 400): string {
+/**
+ * Guarantees two unmistakably distinct neural voices on 2-host episodes.
+ */
+export function ensureDistinctHostVoices(
+  twoHost: boolean,
+  hostAVoice: string,
+  hostBVoice: string
+): { hostAVoice: string; hostBVoice: string } {
+  const voiceA = hostAVoice?.trim() || 'Kore';
+  let voiceB = hostBVoice?.trim() || 'Puck';
+  if (twoHost && voiceA === voiceB) {
+    voiceB = voiceA === 'Puck' ? 'Charon' : voiceA === 'Kore' ? 'Puck' : 'Kore';
+  }
+  return { hostAVoice: voiceA, hostBVoice: voiceB };
+}
+
+/**
+ * Recognizes any reasonable model label for Host B ("hostB", "host_b", "Host B", "speaker 2",
+ * or the co-host's actual name) so 2-host dialogues never silently collapse into 1 voice.
+ */
+export function resolveSpeakerRole(
+  rawSpeaker: unknown,
+  twoHost: boolean,
+  hostBName: string
+): 'hostA' | 'hostB' {
+  if (!twoHost) return 'hostA';
+  const s = String(rawSpeaker || '').trim().toLowerCase();
+  if (!s) return 'hostA';
+  const bLower = hostBName.trim().toLowerCase();
+  if (
+    s === 'hostb' ||
+    s === 'host_b' ||
+    s === 'host b' ||
+    s === 'host-b' ||
+    s === 'b' ||
+    s === 'speaker2' ||
+    s === 'speaker_2' ||
+    s === 'speaker 2' ||
+    s === 'cohost' ||
+    s === 'co-host' ||
+    (bLower.length >= 2 && (s === bLower || s.includes(bLower)))
+  ) {
+    return 'hostB';
+  }
+  return 'hostA';
+}
+
+/**
+ * Enforces genuine back-and-forth alternation when a 2-host script accidentally collapses
+ * into >75% one speaker.
+ */
+export function enforceTwoHostBalance(
+  turns: PodcastTurn[],
+  twoHost: boolean,
+  hostAName: string,
+  hostBName: string
+): PodcastTurn[] {
+  if (!twoHost || turns.length < 2) return turns;
+  const hostBCount = turns.filter((t) => t.speaker === 'hostB').length;
+  if (hostBCount >= Math.max(1, Math.floor(turns.length * 0.25))) {
+    return turns;
+  }
+  return turns.map((t, idx) => {
+    const isB = idx % 2 === 1;
+    return {
+      ...t,
+      speaker: isB ? 'hostB' : 'hostA',
+      speakerName: isB ? hostBName : hostAName,
+    };
+  });
+}
+
+export function countEpisodeWords(turns: PodcastTurn[]): number {
+  return turns.reduce(
+    (sum, t) => sum + t.text.trim().split(/\s+/).filter(Boolean).length,
+    0
+  );
+}
+
+export interface ScriptQualityReport {
+  ok: boolean;
+  wordCount: number;
+  turnCount: number;
+  hostBShare: number;
+  issues: string[];
+}
+
+/**
+ * Strict quality gate ensuring generated episodes are genuine, multi-voice, full-length
+ * podcast dialogues rather than 30-second single-voice read-aloud stubs.
+ */
+export function validatePodcastScriptQuality(
+  turns: PodcastTurn[],
+  opts: { twoHost: boolean; minWords: number; minTurns: number }
+): ScriptQualityReport {
+  const wordCount = countEpisodeWords(turns);
+  const turnCount = turns.length;
+  const hostBCount = turns.filter((t) => t.speaker === 'hostB').length;
+  const hostBShare = turnCount > 0 ? hostBCount / turnCount : 0;
+  const issues: string[] = [];
+
+  if (turnCount < Math.max(4, Math.floor(opts.minTurns * 0.75))) {
+    issues.push(`too few turns (${turnCount} < ${opts.minTurns})`);
+  }
+  if (wordCount < Math.floor(opts.minWords * 0.75)) {
+    issues.push(`script too short (${wordCount} words < ${opts.minWords} target)`);
+  }
+  if (opts.twoHost && hostBShare < 0.25) {
+    issues.push(`two-host episode collapsed to 1 voice (${Math.round(hostBShare * 100)}% hostB)`);
+  }
+
+  return { ok: issues.length === 0, wordCount, turnCount, hostBShare, issues };
+}
+
+function cleanText(raw: string, maxLen = 900): string {
   const collapsed = raw.replace(/\s+/g, ' ').trim();
   if (collapsed.length <= maxLen) return collapsed;
   return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
@@ -125,7 +247,6 @@ export function filterSpoilerFreeHighlights(
   }
 
   if (book.format === 'epub') {
-    // Parse chapter index from currentCfi ("ch:3:0.45") or currentPage (1-based chapter)
     let capChapterIdx: number | null = null;
     if (book.currentCfi) {
       const m = book.currentCfi.match(/ch:(\d+)/i);
@@ -152,23 +273,31 @@ export function filterSpoilerFreeHighlights(
 }
 
 /**
- * Pure BYOK 3-tier Podcast Script & Show Notes Synthesizer:
- * 1. BYOK Gemini Flash (only called when personal API key is provided)
+ * Pure BYOK 3-tier Podcast Script & Show Notes Synthesizer with strict depth, grounding,
+ * and 2-host enforcement:
+ * 1. BYOK Gemini 4 Hydrogen (with automatic quality gate & 1-shot expansion retry)
  * 2. Chrome On-Device Built-in AI (window.LanguageModel / window.ai.languageModel)
- * 3. Rich offline heuristic synthesizer grounded in the user's real drafts, books & highlights
+ * 3. Offline heuristic synthesizer (grounded in extracted book prose + drafts + highlights)
  */
 export async function generatePodcastEpisode(
   input: PodcastGenerationInput
 ): Promise<PodcastEpisode> {
   const meta = FORMAT_META[input.format];
+  const isTwoHost = input.twoHostOverride !== undefined ? input.twoHostOverride : meta.twoHost;
   const turnTarget = LENGTH_TURN_TARGETS[input.length];
   const hostAName = input.hostAName?.trim() || meta.defaultHostA;
-  const hostBName = meta.twoHost ? input.hostBName?.trim() || meta.defaultHostB : hostAName;
-  const hostAVoice = input.hostAVoice || 'Kore';
-  const hostBVoice = input.hostBVoice || 'Puck';
+  const hostBName = isTwoHost
+    ? (input.hostBName?.trim() || (meta.defaultHostB !== hostAName ? meta.defaultHostB : 'Leo'))
+    : hostAName;
+  const { hostAVoice, hostBVoice } = ensureDistinctHostVoices(
+    isTwoHost,
+    input.hostAVoice || 'Kore',
+    input.hostBVoice || 'Puck'
+  );
 
   const drafts = (input.drafts || []).filter((d) => d.content?.trim() || d.title?.trim());
   const books = (input.books || []).filter((b) => b.id && b.title?.trim());
+  const bookContexts = input.bookContexts || [];
 
   let spoilerCapLabel: string | undefined;
   let effectiveHighlights = (input.highlights || []).filter((h) => h.text?.trim());
@@ -184,71 +313,103 @@ export async function generatePodcastEpisode(
   }
 
   const contextBlocks: string[] = [];
+  const groundingParts: string[] = [];
+
   if (drafts.length > 0) {
     drafts.slice(0, 5).forEach((d, idx) => {
+      const excerpt = cleanText(d.content, 3600);
       contextBlocks.push(
-        `Draft ${idx + 1} — "${d.title || 'Untitled Reflection'}":\n${cleanText(d.content, 1600)}`
+        `Draft ${idx + 1} — "${d.title || 'Untitled Reflection'}":\n${excerpt}`
       );
     });
+    groundingParts.push(`${drafts.length} draft${drafts.length === 1 ? '' : 's'}`);
   }
+
   if (books.length > 0) {
     books.slice(0, 3).forEach((b, idx) => {
       const pct = Math.round((b.progress || 0) * 100);
+      const extracted = bookContexts.find((c) => c.bookId === b.id);
       const parts = [
         `Book ${idx + 1} — "${b.title}" by ${b.author || 'Unknown Author'} (${pct}% read)`,
       ];
-      if (b.recentQuotes && b.recentQuotes.length > 0) {
-        parts.push(
-          `Recent passages read: ${b.recentQuotes
-            .slice(0, 3)
-            .map((q) => `"${cleanText(q.text, 160)}" (${q.locationLabel})`)
-            .join(' | ')}`
-        );
-      }
-      if (input.format !== 'previously-on') {
-        if (b.summary?.trim()) parts.push(`Summary: ${cleanText(b.summary, 280)}`);
-        if (b.keyTakeaways?.length) parts.push(`Takeaways: ${b.keyTakeaways.slice(0, 3).join(' | ')}`);
+      if (extracted?.grounded && extracted.text.trim()) {
+        parts.push(`Extracted Book Content (${extracted.scopeLabel}):\n${extracted.text}`);
+        groundingParts.push(`${(extracted.charCount / 1000).toFixed(1)}k chars (${extracted.scopeLabel})`);
+      } else {
+        if (b.recentQuotes && b.recentQuotes.length > 0) {
+          parts.push(
+            `Recent passages read: ${b.recentQuotes
+              .slice(0, 4)
+              .map((q) => `"${cleanText(q.text, 220)}" (${q.locationLabel})`)
+              .join(' | ')}`
+          );
+        }
+        if (input.format !== 'previously-on') {
+          if (b.summary?.trim()) parts.push(`Summary: ${cleanText(b.summary, 400)}`);
+          if (b.keyTakeaways?.length) parts.push(`Takeaways: ${b.keyTakeaways.slice(0, 4).join(' | ')}`);
+        }
+        groundingParts.push(`${b.title} metadata`);
       }
       contextBlocks.push(parts.join('\n'));
     });
   }
+
   if (effectiveHighlights.length > 0) {
     contextBlocks.push(
-      `Selected Reader Highlights:\n${effectiveHighlights
-        .slice(0, 8)
+      `Reader's Own Highlights & Margin Notes:\n${effectiveHighlights
+        .slice(0, 10)
         .map(
           (h, i) =>
-            `${i + 1}. "${cleanText(h.text, 180)}"${h.note ? ` (Margin note: ${cleanText(h.note, 90)})` : ''}`
+            `${i + 1}. "${cleanText(h.text, 240)}"${h.note ? ` — Reader's margin note: ${cleanText(h.note, 140)}` : ''}`
         )
         .join('\n')}`
     );
+    groundingParts.push(`${effectiveHighlights.length} highlight${effectiveHighlights.length === 1 ? '' : 's'}`);
   }
+
+  const groundingLabel =
+    groundingParts.length > 0 ? `Grounded in ${groundingParts.join(' · ')}` : undefined;
 
   const spoilerRule =
     input.format === 'previously-on'
-      ? `\nCRITICAL SPOILER RULE (${spoilerCapLabel || 'Spoiler-Free'}): NEVER reveal plot twists, endings, or ideas beyond the reader's current progress. Ground every sentence ONLY in the provided passages and highlights.\n`
+      ? `\nCRITICAL SPOILER RULE (${spoilerCapLabel || 'Spoiler-Free'}): NEVER reveal plot twists, endings, or ideas beyond the extracted chapters/pages below. Stay strictly within what the reader has already reached.\n`
       : '';
 
-  const speakerRule = meta.twoHost
-    ? `Alternate naturally between two hosts: "hostA" (${hostAName}) and "hostB" (${hostBName}). Keep each turn spoken, vivid, and 2–4 sentences long (no stage directions or markdown asterisks).`
-    : `Write a calm, engaging solo monologue using ONLY speaker "hostA" (${hostAName}), broken into ${turnTarget.min}–${turnTarget.max} natural spoken segments of 2–4 sentences each (no stage directions or markdown asterisks).`;
+  const speakerRule = isTwoHost
+    ? `STRICT TWO-HOST DIALOGUE RULES:
+- Use EXACT speaker keys "hostA" (${hostAName}) and "hostB" (${hostBName}), alternating naturally so BOTH hosts speak ~45–55% of the turns.
+- ${hostAName} (hostA) is the insightful synthesizer who frames concrete arguments, scenes, and patterns from the source text.
+- ${hostBName} (hostB) is the sharp, curious co-host who reacts genuinely, pushes back with "Wait, why does that matter?" or counter-examples, and weaves in the reader's highlights/notes.
+- Every turn MUST be 3–5 rich spoken sentences (45–80 words). NEVER read quotes verbatim like a textbook or robot — unpack the meaning, tension, and real-world stakes.`
+    : `STRICT SOLO NARRATOR RULES:
+- Use ONLY speaker key "hostA" (${hostAName}), broken into ${turnTarget.min}–${turnTarget.max} rich spoken segments of 4–6 sentences (55–85 words each).
+- Synthesize meaning, hidden connections, and real-world stakes — NEVER just read the source text out loud.`;
 
-  const prompt = `Create a podcast episode in the "${meta.label}" style (${turnTarget.min}–${turnTarget.max} spoken turns, ${turnTarget.label}).
+  const systemInstruction =
+    'You are an executive podcast producer and literary critic creating NPR/NotebookLM-caliber audio discussions. You NEVER summarize generically or read source text verbatim. You cite concrete ideas, tensions, metaphors, and specific moments from the provided text, and strictly obey target word counts and JSON schemas.';
+
+  const basePrompt = `Create a substantive podcast episode in the "${meta.label}" style.
+
+HARD LENGTH & QUALITY REQUIREMENTS:
+- Total turns: ${turnTarget.min}–${turnTarget.max} turns.
+- Total spoken word count across all turns: AT LEAST ${turnTarget.minWords} words (${turnTarget.label} at a relaxed conversational pace). Short 100-word stubs are UNACCEPTABLE.
+- No markdown asterisks, no stage directions like "[laughs]" or "(pause)", no robotic "Let's read quote number 1".
 ${spoilerRule}
 ${speakerRule}
 
-Source Material:
+Source Material (ground EVERY insight and turn in concrete details from this text):
 ${contextBlocks.join('\n\n') || 'A reflective journal entry exploring clarity, attention, and deliberate craft.'}
 
 Return STRICT JSON with this exact shape:
 {
   "title": "Short vivid episode title (4-9 words)",
-  "coreThesis": "One crisp sentence distilling the central insight or tension.",
-  "keyInsights": ["3 to 4 concise insights grounded in the source material"],
-  "blindSpots": ["2 gentle blind spots, tensions, or unexplored angles"],
-  "followUpPrompts": ["2 to 3 concise follow-up writing or reflection prompts"],
+  "coreThesis": "One crisp, non-generic sentence distilling the central insight or tension from the text.",
+  "keyInsights": ["4 concrete, text-grounded insights (not generic platitudes)"],
+  "blindSpots": ["2–3 sharp blind spots, counter-arguments, or unexplored tensions"],
+  "followUpPrompts": ["2–3 thought-provoking follow-up reflection prompts tied to specific ideas in the text"],
   "turns": [
-    { "speaker": "hostA", "text": "Spoken dialogue turn..." }
+    { "speaker": "hostA", "text": "Substantive spoken dialogue turn (45-80 words)..." },
+    { "speaker": "hostB", "text": "Substantive co-host response challenging or deepening the point (45-80 words)..." }
   ]
 }`;
 
@@ -270,28 +431,29 @@ Return STRICT JSON with this exact shape:
       const obj = parsed as Record<string, unknown>;
       const rawTurns = Array.isArray(obj.turns) ? obj.turns : [];
       const now = Date.now();
-      const turns: PodcastTurn[] = rawTurns
-        .slice(0, 24)
+      const parsedTurns: PodcastTurn[] = rawTurns
+        .slice(0, 28)
         .map((t, idx): PodcastTurn | null => {
           if (!t || typeof t !== 'object') return null;
           const rec = t as Record<string, unknown>;
-          const text = cleanText(String(rec.text || ''), 700);
+          const text = cleanText(String(rec.text || ''), 900);
           if (!text) return null;
-          const isB = meta.twoHost && String(rec.speaker || '').toLowerCase() === 'hostb';
+          const speaker = resolveSpeakerRole(rec.speaker, isTwoHost, hostBName);
           return {
             id: `turn-${now}-${idx}`,
-            speaker: isB ? 'hostB' : 'hostA',
-            speakerName: isB ? hostBName : hostAName,
+            speaker,
+            speakerName: speaker === 'hostB' ? hostBName : hostAName,
             text,
           };
         })
         .filter((x): x is PodcastTurn => x !== null);
 
+      const turns = enforceTwoHostBalance(parsedTurns, isTwoHost, hostAName, hostBName);
       if (turns.length < 2) return null;
 
       const toList = (val: unknown, fallback: string[]): string[] => {
         if (!Array.isArray(val)) return fallback;
-        const list = val.map((v) => cleanText(String(v || ''), 240)).filter(Boolean);
+        const list = val.map((v) => cleanText(String(v || ''), 280)).filter(Boolean);
         return list.length > 0 ? list.slice(0, 5) : fallback;
       };
 
@@ -305,7 +467,7 @@ Return STRICT JSON with this exact shape:
       ];
 
       const showNotes: PodcastShowNotes = {
-        coreThesis: cleanText(String(obj.coreThesis || ''), 260) || turns[0].text,
+        coreThesis: cleanText(String(obj.coreThesis || ''), 300) || turns[0].text,
         keyInsights: toList(obj.keyInsights, [turns[0].text]),
         blindSpots: toList(obj.blindSpots, [
           'What assumption in this reflection deserves a second look?',
@@ -314,6 +476,7 @@ Return STRICT JSON with this exact shape:
           `Expand on the core tension raised in "${sourceTitles[0] || 'this episode'}".`,
         ]),
         ...(spoilerCapLabel ? { spoilerCapLabel } : {}),
+        ...(groundingLabel ? { groundingLabel } : {}),
       };
 
       return {
@@ -342,20 +505,60 @@ Return STRICT JSON with this exact shape:
     }
   };
 
-  // 1. BYOK Cloud Gemini Flash (strictly when personal API key is supplied)
+  // 1. BYOK Cloud Gemini 4 Hydrogen (with strict quality gate + 1-shot expansion retry)
   const cleanKey = input.apiKey?.trim();
   if (cleanKey) {
     try {
       const res = await callGeminiProxy({
-        prompt,
-        temperature: 0.72,
-        maxOutputTokens: 2800,
+        prompt: basePrompt,
+        systemInstruction,
+        thinkingLevel: 'medium',
+        maxOutputTokens: 16_384,
         responseMimeType: 'application/json',
         userApiKey: cleanKey,
       });
       if (res?.text) {
         const ep = parseEpisodeJson(res.text, 'ai-gemini');
-        if (ep) return ep;
+        if (ep) {
+          const quality = validatePodcastScriptQuality(ep.turns, {
+            twoHost: isTwoHost,
+            minWords: turnTarget.minWords,
+            minTurns: turnTarget.min,
+          });
+          if (quality.ok) return ep;
+
+          // Automatic 1-shot expansion/repair pass if first draft was too short or thin
+          try {
+            const repairPrompt = `Your previous podcast JSON draft failed quality checks: ${quality.issues.join('; ')}.
+Expand and deepen it so it has ${turnTarget.min}–${turnTarget.max} rich turns and AT LEAST ${turnTarget.minWords} total spoken words${isTwoHost ? `, alternating evenly between "hostA" (${hostAName}) and "hostB" (${hostBName})` : ''}. Do NOT summarize superficially — unpack concrete concepts, examples, and tensions from the source material.
+
+Original Source Material:
+${contextBlocks.join('\n\n').slice(0, 12_000)}
+
+Previous Draft to Deepen:
+${JSON.stringify({ title: ep.title, coreThesis: ep.showNotes.coreThesis, turns: ep.turns })}
+
+Return STRICT JSON with the exact same schema ("title", "coreThesis", "keyInsights", "blindSpots", "followUpPrompts", "turns").`;
+
+            const retryRes = await callGeminiProxy({
+              prompt: repairPrompt,
+              systemInstruction,
+              thinkingLevel: 'medium',
+              maxOutputTokens: 16_384,
+              responseMimeType: 'application/json',
+              userApiKey: cleanKey,
+            });
+            if (retryRes?.text) {
+              const repaired = parseEpisodeJson(retryRes.text, 'ai-gemini');
+              if (repaired && countEpisodeWords(repaired.turns) >= quality.wordCount) {
+                return repaired;
+              }
+            }
+          } catch {
+            // Keep first valid Gemini episode if retry fails
+          }
+          return ep;
+        }
       }
     } catch (err) {
       console.warn('BYOK Gemini podcast synthesis fell back to local engine:', err);
@@ -381,7 +584,7 @@ Return STRICT JSON with this exact shape:
         if (avail === 'available' || avail === 'readily') {
           const session = await win.LanguageModel.create();
           try {
-            const raw = await session.prompt(prompt);
+            const raw = await session.prompt(basePrompt);
             const ep = parseEpisodeJson(raw, 'ai-local');
             if (ep) return ep;
           } finally {
@@ -391,7 +594,7 @@ Return STRICT JSON with this exact shape:
       } else if (win.ai?.languageModel?.create) {
         const session = await win.ai.languageModel.create();
         try {
-          const raw = await session.prompt(prompt);
+          const raw = await session.prompt(basePrompt);
           const ep = parseEpisodeJson(raw, 'ai-local');
           if (ep) return ep;
         } finally {
@@ -403,17 +606,20 @@ Return STRICT JSON with this exact shape:
     }
   }
 
-  // 3. Offline Heuristic Podcast Synthesizer
+  // 3. Offline Heuristic Podcast Synthesizer (grounded in extracted book prose + drafts + highlights)
   return buildHeuristicPodcastEpisode({
     ...input,
     drafts,
     books,
+    bookContexts,
     highlights: effectiveHighlights,
+    twoHostOverride: isTwoHost,
     hostAName,
     hostBName,
     hostAVoice,
     hostBVoice,
     spoilerCapLabel,
+    groundingLabel,
   });
 }
 
@@ -421,12 +627,15 @@ function buildHeuristicPodcastEpisode(
   params: PodcastGenerationInput & {
     drafts: Array<{ id: string; title: string; content: string }>;
     books: Book[];
+    bookContexts?: ExtractedBookContext[];
     highlights: BookHighlight[];
+    twoHostOverride?: boolean;
     hostAName: string;
     hostBName: string;
     hostAVoice: string;
     hostBVoice: string;
     spoilerCapLabel?: string;
+    groundingLabel?: string;
   }
 ): PodcastEpisode {
   const now = Date.now();
@@ -441,9 +650,13 @@ function buildHeuristicPodcastEpisode(
     ...params.books.slice(1).map((b) => b.title),
   ];
 
-  const draftSentences = params.drafts.flatMap((d) => extractSentences(d.content, 4));
+  const draftSentences = params.drafts.flatMap((d) => extractSentences(d.content, 5));
+  const bookProseSentences = (params.bookContexts || [])
+    .filter((c) => c.grounded && c.text)
+    .flatMap((c) => extractSentences(c.text, 6));
   const quoteSnippets = [
     ...params.highlights.map((h) => cleanText(h.text, 180)),
+    ...bookProseSentences,
     ...params.books.flatMap((b) => (b.recentQuotes || []).map((q) => cleanText(q.text, 180))),
   ].filter(Boolean);
 
@@ -460,9 +673,11 @@ function buildHeuristicPodcastEpisode(
     draftSentences[2] ||
     `Returning to your own words out loud reveals rhythms and unspoken assumptions that silent reading often hides.`;
 
+  const isTwoHost =
+    typeof params.twoHostOverride === 'boolean' ? params.twoHostOverride : meta.twoHost;
   const rawTurns: Array<{ speaker: 'hostA' | 'hostB'; text: string }> = [];
   const pushTurn = (speaker: 'hostA' | 'hostB', text: string) => {
-    rawTurns.push({ speaker: meta.twoHost ? speaker : 'hostA', text: cleanText(text, 650) });
+    rawTurns.push({ speaker: isTwoHost ? speaker : 'hostA', text: cleanText(text, 650) });
   };
 
   if (params.format === 'previously-on') {
@@ -472,14 +687,14 @@ function buildHeuristicPodcastEpisode(
       'hostA',
       `Welcome back to "${primaryTitle}". Before you turn the next page, let us do a calm, spoiler-free catch-up grounded strictly in where you left off at ${pct} percent.`
     );
-    pushTurn('hostA', `So far, one of the most resonant threads you marked is this: ${keyPoint1}`);
+    pushTurn('hostB', `So far, one of the most resonant threads you marked is this: ${keyPoint1}`);
     if (quoteSnippets[1]) {
       pushTurn('hostA', `You also paused on a second passage worth keeping fresh in mind: ${quoteSnippets[1]}`);
     } else {
       pushTurn('hostA', `Keep your eye on how the ideas connect as you resume: ${keyPoint2}`);
     }
     pushTurn(
-      'hostA',
+      'hostB',
       `Notice what questions are still open at this point in the book. You do not need to remember every detail—just carry the main thread forward.`
     );
     pushTurn(
@@ -487,7 +702,7 @@ function buildHeuristicPodcastEpisode(
       `As you read the next few pages, watch for one sentence that either deepens or challenges what you have already highlighted.`
     );
     pushTurn(
-      'hostA',
+      'hostB',
       `Whenever you are ready, open the book and step right back into "${primaryTitle}".`
     );
   } else if (params.format === 'socratic') {
@@ -603,6 +818,7 @@ function buildHeuristicPodcastEpisode(
       `Connect [[${primaryTitle}]] to another book or note in your vault that approaches this differently.`,
     ],
     ...(params.spoilerCapLabel ? { spoilerCapLabel: params.spoilerCapLabel } : {}),
+    ...(params.groundingLabel ? { groundingLabel: params.groundingLabel } : {}),
   };
 
   const titlePrefix =

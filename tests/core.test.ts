@@ -16,7 +16,13 @@ import { isPrivateOrReservedIp } from '@/lib/rss/ssrfGuard';
 import { buildSegmentsFromWordInfo, buildTtsInteractionsPayload } from '@/lib/ai/geminiHelpers';
 import { normalizeWorkspaceTheme } from '@/types/workspace';
 import { getNotificationDiagnostics } from '@/lib/notifications/notificationEngine';
-import { filterSpoilerFreeHighlights } from '@/lib/audio/podcastScriptService';
+import {
+  enforceTwoHostBalance,
+  ensureDistinctHostVoices,
+  filterSpoilerFreeHighlights,
+  resolveSpeakerRole,
+  validatePodcastScriptQuality,
+} from '@/lib/audio/podcastScriptService';
 import type { Book, BookHighlight } from '@/types/book';
 
 const repoRoot = process.cwd();
@@ -187,6 +193,45 @@ test('Notification diagnostics & spoiler-free highlight capping', () => {
   const filtered = filterSpoilerFreeHighlights(mockBook, mockHighlights);
   assert.equal(filtered.allowed.length, 1);
   assert.equal(filtered.allowed[0].id, 'h1');
+});
+
+// 8. Podcast 2-Host Enforcement, Distinct Voices & Quality Gate
+test('Podcast script quality gate, speaker normalization & distinct host voice enforcement', () => {
+  assert.equal(resolveSpeakerRole('hostB', true, 'Theo'), 'hostB');
+  assert.equal(resolveSpeakerRole('Host B', true, 'Theo'), 'hostB');
+  assert.equal(resolveSpeakerRole('Theo', true, 'Theo'), 'hostB');
+  assert.equal(resolveSpeakerRole('speaker_2', true, 'Theo'), 'hostB');
+
+  const voices = ensureDistinctHostVoices(true, 'Kore', 'Kore');
+  assert.notEqual(voices.hostAVoice, voices.hostBVoice);
+
+  const collapsed = Array.from({ length: 8 }, (_, i) => ({
+    id: `t-${i}`,
+    speaker: 'hostA' as const,
+    speakerName: 'Nora',
+    text: 'This is a substantive turn discussing the core argument and concrete examples from chapter three of the book.',
+  }));
+  const balanced = enforceTwoHostBalance(collapsed, true, 'Nora', 'Theo');
+  assert.equal(balanced.filter((t) => t.speaker === 'hostB').length, 4);
+
+  const stubQuality = validatePodcastScriptQuality(
+    [{ id: '1', speaker: 'hostA', speakerName: 'Nora', text: 'Too short.' }],
+    { twoHost: true, minWords: 340, minTurns: 8 }
+  );
+  assert.equal(stubQuality.ok, false);
+
+  const goodTurns = Array.from({ length: 8 }, (_, i) => ({
+    id: `g-${i}`,
+    speaker: (i % 2 === 1 ? 'hostB' : 'hostA') as 'hostA' | 'hostB',
+    speakerName: i % 2 === 1 ? 'Theo' : 'Nora',
+    text: 'Here we unpack the concrete tension in chapter three where the author contrasts deliberate attention with reactive habit loops, and we connect that directly to the reader highlight about protecting morning focus before checking messages or external feeds.'.repeat(1),
+  }));
+  const goodQuality = validatePodcastScriptQuality(goodTurns, {
+    twoHost: true,
+    minWords: 280,
+    minTurns: 8,
+  });
+  assert.equal(goodQuality.ok, true);
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

@@ -209,6 +209,8 @@ export interface PodcastShowNotes {
   followUpPrompts: string[];
   /** Shown on Lunaris "Previously On..." episodes (e.g. "Spoiler-Free · Capped at Page 112 (48%)") */
   spoilerCapLabel?: string;
+  /** Exact source provenance (e.g. "Grounded in 10.4k chars from Ch. 1–4 + 5 highlights") */
+  groundingLabel?: string;
 }
 
 export interface PodcastEpisode {

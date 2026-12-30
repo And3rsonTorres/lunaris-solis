@@ -34,9 +34,16 @@ import {
 import {
   FORMAT_META,
   buildPodcastMarkdownExport,
+  countEpisodeWords,
+  ensureDistinctHostVoices,
   filterSpoilerFreeHighlights,
   generatePodcastEpisode,
 } from '@/lib/audio/podcastScriptService';
+import {
+  BookContextScope,
+  ExtractedBookContext,
+  extractBookContextForPodcast,
+} from '@/lib/audio/bookContextExtractor';
 import {
   PODCAST_VOICES,
   SynthesizeWavProgress,
@@ -122,7 +129,8 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
   // Composer state
   const [format, setFormat] = useState<PodcastFormat>(isSolis ? 'deep-dive' : 'previously-on');
-  const [length, setLength] = useState<PodcastLength>('short');
+  const [length, setLength] = useState<PodcastLength>('standard');
+  const [bookScope, setBookScope] = useState<BookContextScope>('up-to-progress');
   const [hostAVoice, setHostAVoice] = useState<string>(isSolis ? 'Kore' : 'Zephyr');
   const [hostBVoice, setHostBVoice] = useState<string>('Puck');
   const [autoRenderAudio, setAutoRenderAudio] = useState(false);
@@ -456,23 +464,52 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
       const chosenHighlights = highlights.filter((h) => selectedHighlightIds.includes(h.id));
 
+      // Extract real, deterministic book chapters/pages from IndexedDB (never random snippets)
+      const effectiveScope: BookContextScope =
+        format === 'previously-on' && bookScope === 'full-book' ? 'up-to-progress' : bookScope;
+      const bookContexts: ExtractedBookContext[] = [];
+      if (chosenBooks.length > 0) {
+        setStatusMessage(`Reading exact book sections (${effectiveScope.replace(/-/g, ' ')})…`);
+        const perBookBudget = Math.max(4500, Math.floor(14_000 / chosenBooks.length));
+        for (const b of chosenBooks) {
+          const ctx = await extractBookContextForPodcast(b, effectiveScope, perBookBudget);
+          bookContexts.push(ctx);
+        }
+      }
+
+      const distinctVoices = ensureDistinctHostVoices(
+        FORMAT_META[format].twoHost,
+        hostAVoice,
+        hostBVoice
+      );
+
+      setStatusMessage(
+        geminiApiKey?.trim()
+          ? 'Synthesizing insightful podcast dialogue via Gemini 4 Hydrogen (enforcing depth & 2-host structure)…'
+          : 'Synthesizing local podcast script (add your BYOK Gemini key in Settings for deep 2-voice AI discussions)…'
+      );
+
       const ep = await generatePodcastEpisode({
         appOrigin,
         format,
         length,
         drafts: chosenDrafts,
         books: chosenBooks,
+        bookContexts,
         highlights: chosenHighlights,
-        hostAVoice,
-        hostBVoice,
+        hostAVoice: distinctVoices.hostAVoice,
+        hostBVoice: distinctVoices.hostBVoice,
         apiKey: geminiApiKey,
       });
 
       await onSaveEpisode(ep);
       setSelectedEpisodeId(ep.id);
       setOriginFilter(appOrigin);
+      const wordCount = countEpisodeWords(ep.turns);
+      const estMin = Math.max(1, Math.round(wordCount / 145));
+      const uniqueSpeakers = new Set(ep.turns.map((t) => t.speaker)).size;
       setStatusMessage(
-        `Generated "${ep.title}" (${ep.turns.length} turns · ${ep.engineUsed === 'ai-gemini' ? 'BYOK Gemini' : ep.engineUsed === 'ai-local' ? 'On-Device AI' : 'Offline Synthesizer'}). Review or edit turns below.`
+        `Generated "${ep.title}" — ${ep.turns.length} turns · ${wordCount} words (~${estMin} min) · ${uniqueSpeakers} host${uniqueSpeakers === 1 ? '' : 's'}${ep.showNotes.groundingLabel ? ` · ${ep.showNotes.groundingLabel}` : ''} (${ep.engineUsed === 'ai-gemini' ? 'BYOK Gemini 4' : ep.engineUsed === 'ai-local' ? 'On-Device AI' : 'Offline Fallback'}).`
       );
 
       if (autoRenderAudio && geminiApiKey?.trim()) {
@@ -759,7 +796,14 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 <span className="text-[var(--text-faint)]">Host A:</span>
                 <select
                   value={hostAVoice}
-                  onChange={(e) => setHostAVoice(e.target.value)}
+                  onChange={(e) => {
+                    const nextA = e.target.value;
+                    setHostAVoice(nextA);
+                    if (FORMAT_META[format].twoHost && nextA === hostBVoice) {
+                      const fallback = PODCAST_VOICES.find((v) => v.id !== nextA)?.id || 'Puck';
+                      setHostBVoice(fallback);
+                    }
+                  }}
                   className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)]"
                 >
                   {PODCAST_VOICES.map((v) => (
@@ -775,7 +819,14 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                   <span className="text-[var(--text-faint)]">Host B:</span>
                   <select
                     value={hostBVoice}
-                    onChange={(e) => setHostBVoice(e.target.value)}
+                    onChange={(e) => {
+                      const nextB = e.target.value;
+                      setHostBVoice(nextB);
+                      if (nextB === hostAVoice) {
+                        const fallback = PODCAST_VOICES.find((v) => v.id !== nextB)?.id || 'Kore';
+                        setHostAVoice(fallback);
+                      }
+                    }}
                     className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)]"
                   >
                     {PODCAST_VOICES.map((v) => (
@@ -787,6 +838,47 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 </label>
               )}
             </div>
+
+            {!isSolis && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[10px] font-mono uppercase text-[var(--text-faint)] mr-1">
+                  Book Focus:
+                </span>
+                {(
+                  [
+                    ['up-to-progress', 'Up to Progress'],
+                    ['recent-section', 'Recent Chapters'],
+                    ['full-book', 'Full Book'],
+                  ] as const
+                ).map(([scopeKey, scopeLabel]) => {
+                  const disabled = format === 'previously-on' && scopeKey === 'full-book';
+                  const active =
+                    (format === 'previously-on' && bookScope === 'full-book'
+                      ? 'up-to-progress'
+                      : bookScope) === scopeKey;
+                  return (
+                    <button
+                      key={scopeKey}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setBookScope(scopeKey)}
+                      title={
+                        disabled
+                          ? 'Full Book is disabled in Spoiler-Free "Previously On…" mode'
+                          : `Extract real book text from: ${scopeLabel}`
+                      }
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                        active
+                          ? 'bg-[var(--accent)]/20 text-[var(--accent)] border-[var(--accent)]/50'
+                          : 'bg-[var(--bg-primary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
+                      }`}
+                    >
+                      {scopeLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
