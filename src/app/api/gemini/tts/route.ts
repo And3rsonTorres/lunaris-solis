@@ -9,9 +9,11 @@ import {
 } from '@/lib/security/apiGuard';
 import { buildTtsInteractionsPayload, SpeechTurnInput } from '@/lib/ai/geminiHelpers';
 
+export const maxDuration = 60;
+
 const SINGLE_TTS_MODELS = [
-  'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
 ] as const;
 
 const MULTI_SPEAKER_TTS_MODELS = [
@@ -80,8 +82,18 @@ function extractHttpStatus(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err || '');
   if (/\b401\b|API_KEY_INVALID|UNAUTHENTICATED/i.test(msg)) return 401;
   if (/\b403\b|PERMISSION_DENIED/i.test(msg)) return 403;
+  if (/\b404\b|NOT_FOUND/i.test(msg)) return 404;
   if (/\b429\b|RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(msg)) return 429;
+  if (/timeout|timed out|AbortError/i.test(msg)) return 504;
   return 502;
+}
+
+function sanitizeError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return raw
+    .replace(/AIzaSy[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/key=[0-9A-Za-z_-]+/gi, 'key=[REDACTED]')
+    .slice(0, 220);
 }
 
 export async function POST(request: NextRequest) {
@@ -89,7 +101,7 @@ export async function POST(request: NextRequest) {
   if (blocked) return blocked;
 
   const ip = getClientIp(request);
-  const limit = checkRateLimit('gemini-tts', ip, 30, 60 * 1000);
+  const limit = checkRateLimit('gemini-tts', ip, 45, 60 * 1000);
   if (!limit.allowed) {
     const res = NextResponse.json(
       { error: 'TTS rate limit exceeded. Please wait a moment.' },
@@ -126,9 +138,9 @@ export async function POST(request: NextRequest) {
           style: typeof t?.style === 'string' ? t.style.trim() : undefined,
         });
       }
-      if (totalChars > 12_000) {
+      if (totalChars > 14_000) {
         return applyApiSecurityHeaders(
-          NextResponse.json({ error: 'Multi-speaker TTS script exceeds 12,000 character limit.' }, { status: 413 })
+          NextResponse.json({ error: 'Multi-speaker TTS script exceeds 14,000 character limit.' }, { status: 413 })
         );
       }
     } else {
@@ -143,9 +155,9 @@ export async function POST(request: NextRequest) {
           NextResponse.json({ error: 'Text is required for TTS synthesis.' }, { status: 400 })
         );
       }
-      if (rawText.length > 2000) {
+      if (rawText.length > 2400) {
         return applyApiSecurityHeaders(
-          NextResponse.json({ error: 'TTS segment exceeds 2,000 character limit.' }, { status: 413 })
+          NextResponse.json({ error: 'TTS segment exceeds 2,400 character limit.' }, { status: 413 })
         );
       }
       rawTurns.push({ speaker, voice, text: rawText, style });
@@ -157,24 +169,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const isMultiSpeaker = new Set(rawTurns.map((t) => t.speaker)).size > 1 || rawTurns.length > 1;
-    const { input, speechConfig } = buildTtsInteractionsPayload(rawTurns, ALLOWED_VOICES);
+    const { userInput, speechConfig, generationSpeechConfig, isMultiSpeaker } =
+      buildTtsInteractionsPayload(rawTurns, ALLOWED_VOICES);
     const models = isMultiSpeaker ? MULTI_SPEAKER_TTS_MODELS : SINGLE_TTS_MODELS;
 
+    // Gemini 3.8 TTS requires apiVersion: 'v1beta' on @google/genai >= 3.0.0 (which defaults to 'v1')
     const ai = new GoogleGenAI({
       apiKey: activeKey,
-      httpOptions: { timeout: isMultiSpeaker ? 60_000 : 25_000 },
+      httpOptions: {
+        apiVersion: 'v1beta',
+        timeout: isMultiSpeaker ? 55_000 : 35_000,
+      },
     });
 
     let lastStatus = 502;
+    let lastDetail = '';
     for (const model of models) {
       try {
         const interaction = await ai.interactions.create({
           model,
-          input,
-          response_modalities: ['audio'],
+          input: userInput,
+          response_format: { type: 'audio' },
           generation_config: {
-            speech_config: speechConfig,
+            speech_config: generationSpeechConfig,
           },
           store: false,
         });
@@ -206,16 +223,27 @@ export async function POST(request: NextRequest) {
         }
       } catch (err) {
         lastStatus = extractHttpStatus(err);
-        if (lastStatus === 401 || lastStatus === 403 || lastStatus === 429) {
+        lastDetail = sanitizeError(err);
+        if (lastStatus === 401 || lastStatus === 429) {
           break;
         }
       }
     }
 
-    const clientStatus = lastStatus === 401 || lastStatus === 403 || lastStatus === 429 ? lastStatus : 502;
+    const clientStatus =
+      lastStatus === 401 || lastStatus === 403 || lastStatus === 429 || lastStatus === 504
+        ? lastStatus
+        : 502;
     return applyApiSecurityHeaders(
       NextResponse.json(
-        { error: 'Gemini TTS synthesis failed.' },
+        {
+          error:
+            clientStatus === 401
+              ? 'Your Gemini API key was rejected for TTS (401). Verify your key in Settings.'
+              : clientStatus === 429
+              ? 'Gemini TTS quota exceeded (429). Wait a moment and retry.'
+              : `Gemini TTS synthesis failed.${lastDetail ? ` (${lastDetail})` : ''}`,
+        },
         { status: clientStatus }
       )
     );

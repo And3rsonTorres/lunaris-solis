@@ -24,6 +24,7 @@ import {
   resolveSpeakerRole,
   validatePodcastScriptQuality,
 } from '@/lib/audio/podcastScriptService';
+import { extractBookKeywords } from '@/lib/audio/bookContextExtractor';
 import type { Book, BookHighlight } from '@/types/book';
 
 const repoRoot = process.cwd();
@@ -150,6 +151,19 @@ test('Gemini 3.8 multi-speaker TTS payload & UTF-8 byte-offset word_info slicer'
   );
   assert.equal(payload.speechConfig.length, 2);
   assert.equal(payload.input.length, 2);
+  assert.equal(payload.isMultiSpeaker, true);
+  assert.equal(payload.userInput[0].type, 'user_input');
+  assert.equal(payload.userInput[0].content.length, 2);
+  assert.ok(!Array.isArray(payload.generationSpeechConfig));
+  assert.equal(payload.generationSpeechConfig.speakers.length, 2);
+
+  const singlePayload = buildTtsInteractionsPayload(
+    [{ speaker: 'Narrator', voice: 'Kore', text: 'Solo line.' }],
+    new Set(['Kore', 'Puck'])
+  );
+  assert.equal(singlePayload.isMultiSpeaker, false);
+  assert.ok(Array.isArray(singlePayload.generationSpeechConfig));
+  assert.equal(singlePayload.generationSpeechConfig[0].voice, 'Kore');
 
   const text = 'Café — naïve';
   const cafeBytes = Buffer.byteLength('Café', 'utf8');
@@ -267,6 +281,21 @@ test('Podcast script quality gate, speaker normalization & distinct host voice e
   assert.ok(exported.markdown.includes('## Sources & Research'));
   assert.ok(exported.markdown.includes('[Essay on Deep Work](https://example.com/deep-work)'));
   assert.ok(exported.markdown.includes('(Web Research)'));
+
+  const kws = extractBookKeywords(
+    {
+      id: 'b-kw',
+      title: 'Atomic Habits: Tiny Changes, Remarkable Results',
+      author: 'James Clear',
+      format: 'epub',
+      progress: 0.5,
+      addedAt: Date.now(),
+    } as unknown as Book,
+    'Habit Loop builds Identity Change over time. Habit Loop reinforces cues and cravings. Compounding systems beat isolated goals when Identity Change takes root.'
+  );
+  assert.ok(kws.some((k) => k.source === 'title' && /Atomic Habits/i.test(k.term)));
+  assert.ok(kws.some((k) => k.source === 'title' && /James Clear/i.test(k.term)));
+  assert.ok(kws.some((k) => k.source === 'book' && /Habit Loop|Identity Change/i.test(k.term)));
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

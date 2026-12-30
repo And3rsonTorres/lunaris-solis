@@ -497,3 +497,179 @@ export async function fetchExternalArticleForPodcast(
     charCount: text.length,
   };
 }
+
+export interface BookKeywordCandidate {
+  term: string;
+  source: 'title' | 'book' | 'custom';
+}
+
+const KEYWORD_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'your', 'about', 'how', 'why', 'what',
+  'when', 'where', 'which', 'their', 'there', 'these', 'those', 'have', 'been', 'were', 'will', 'would',
+  'could', 'should', 'other', 'some', 'such', 'only', 'also', 'more', 'most', 'very', 'just', 'like',
+  'than', 'then', 'them', 'they', 'over', 'under', 'after', 'before', 'between', 'through', 'during',
+  'without', 'within', 'chapter', 'part', 'book', 'edition', 'volume', 'guide', 'introduction', 'preface',
+  'epub', 'pdf', 'txt', 'complete', 'unabridged', 'novel', 'story', 'history', 'series', 'author',
+  'unknown', 'page', 'pages', 'copyright', 'press', 'published', 'first', 'second', 'third', 'being',
+  'make', 'made', 'many', 'much', 'even', 'back', 'still', 'well', 'here', 'every', 'because', 'while',
+  'people', 'things', 'thing', 'world', 'time', 'years', 'year', 'said', 'says', 'think', 'know', 'want',
+]);
+
+/**
+ * Extracts selectable podcast focus keywords from the book's NAME (title + author)
+ * as well as top salient concepts from extracted DB prose, tags, and highlights.
+ */
+export function extractBookKeywords(
+  book: Book,
+  extractedText?: string,
+  highlightTexts?: string[]
+): BookKeywordCandidate[] {
+  const results: BookKeywordCandidate[] = [];
+  const seen = new Set<string>();
+
+  const pushTerm = (raw: string, source: 'title' | 'book') => {
+    const cleaned = raw
+      .replace(/\.(epub|pdf|md|txt|mp3|m4b)$/i, '')
+      .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length < 3 || cleaned.length > 42) return;
+    const lower = cleaned.toLowerCase();
+    if (KEYWORD_STOPWORDS.has(lower) || /^\d+$/.test(lower)) return;
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    results.push({ term: cleaned, source });
+  };
+
+  // 1. Keywords directly from Book Name (main title, subtitle segments, & meaningful individual words)
+  const cleanTitle = (book.title || '')
+    .replace(/\.(epub|pdf|md|txt|mp3|m4b)$/i, '')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .trim();
+  if (cleanTitle) {
+    const titleSegments = cleanTitle.split(/[:—–\-|]/).map((s) => s.trim()).filter(Boolean);
+    if (titleSegments[0] && titleSegments[0].length <= 42) {
+      pushTerm(titleSegments[0], 'title');
+    }
+    const titleWords = cleanTitle
+      .split(/[^a-zA-Z0-9'-]+/)
+      .filter((w) => w.length >= 3 && !KEYWORD_STOPWORDS.has(w.toLowerCase()));
+    // Add adjacent meaningful 2-word title bigrams first, then individual title words
+    for (let i = 0; i < titleWords.length - 1 && results.length < 6; i++) {
+      pushTerm(`${titleWords[i]} ${titleWords[i + 1]}`, 'title');
+    }
+    for (const w of titleWords) {
+      if (results.length >= 9) break;
+      pushTerm(w, 'title');
+    }
+  }
+
+  if (book.author && book.author.trim() && !/unknown/i.test(book.author)) {
+    pushTerm(book.author.trim(), 'title');
+  }
+
+  // 2. Book tags & summary / extracted prose / highlights frequency concepts
+  for (const tag of book.tags || []) {
+    pushTerm(tag.replace(/^#/, ''), 'book');
+  }
+
+  const corpus = [
+    extractedText || '',
+    book.summary || '',
+    ...(book.keyTakeaways || []),
+    ...(highlightTexts || []).slice(0, 12),
+  ]
+    .join('\n')
+    .slice(0, 16_000);
+
+  if (corpus.trim().length >= 80) {
+    // Score frequent domain words + capitalized multi-word concepts from the actual book prose
+    const counts = new Map<string, { display: string; score: number }>();
+
+    // Capitalized 2-word phrases (e.g., "Habit Loop", "Cognitive Load", "Stoic Philosophy")
+    const phraseRe = /\b([A-Z][a-z]{2,18}\s+[A-Z][a-z]{2,18})\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = phraseRe.exec(corpus)) !== null) {
+      const phrase = m[1];
+      const parts = phrase.toLowerCase().split(/\s+/);
+      if (parts.some((p) => KEYWORD_STOPWORDS.has(p))) continue;
+      const key = phrase.toLowerCase();
+      const prev = counts.get(key);
+      counts.set(key, { display: phrase, score: (prev?.score || 0) + 2.4 });
+    }
+
+    // Meaningful single content terms
+    const words = corpus.match(/\b[A-Za-z][a-z]{4,18}\b/g) || [];
+    for (const w of words) {
+      const key = w.toLowerCase();
+      if (KEYWORD_STOPWORDS.has(key)) continue;
+      const prev = counts.get(key);
+      const display = prev?.display || (w[0].toUpperCase() + w.slice(1).toLowerCase());
+      counts.set(key, { display, score: (prev?.score || 0) + 1 });
+    }
+
+    const ranked = Array.from(counts.values())
+      .filter((entry) => entry.score >= 2)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 14);
+
+    for (const item of ranked) {
+      if (results.length >= 18) break;
+      pushTerm(item.display, 'book');
+    }
+  }
+
+  return results.slice(0, 18);
+}
+
+/**
+ * Automatically fetches clean external background articles (Wikipedia / reference context)
+ * related to the book name, author, and selected keywords via our SSRF-hardened /api/rss proxy.
+ */
+export async function researchBookAndKeywords(
+  bookTitle: string,
+  author: string | undefined,
+  selectedKeywords: string[]
+): Promise<ExternalArticleContext[]> {
+  const cleanTitle = bookTitle
+    .replace(/\.(epub|pdf|md|txt|mp3|m4b)$/i, '')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .trim();
+  const cleanAuthor = author && !/unknown/i.test(author) ? author.trim() : '';
+
+  const queries: string[] = [];
+  if (cleanTitle) {
+    queries.push(cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : `${cleanTitle} book`);
+  }
+  for (const kw of selectedKeywords.slice(0, 3)) {
+    const trimmed = kw.trim();
+    if (trimmed && trimmed.toLowerCase() !== cleanTitle.toLowerCase()) {
+      queries.push(trimmed);
+    }
+  }
+  if (queries.length === 0) return [];
+
+  const res = await fetch('/api/rss', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'research', queries: queries.slice(0, 4) }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Auto-research failed (HTTP ${res.status}).`);
+  }
+
+  const rawArticles = Array.isArray(data?.articles) ? data.articles : [];
+  return rawArticles
+    .filter((a: unknown): a is { title: string; url: string; text: string; charCount?: number } => {
+      return Boolean(a && typeof a === 'object' && 'url' in a && 'text' in a);
+    })
+    .map((a: { title: string; url: string; text: string; charCount?: number }, idx: number) => ({
+      id: `ext-auto-${Date.now()}-${idx}`,
+      title: String(a.title || 'External Reference').slice(0, 120),
+      url: String(a.url),
+      text: String(a.text),
+      charCount: typeof a.charCount === 'number' ? a.charCount : String(a.text).length,
+    }));
+}

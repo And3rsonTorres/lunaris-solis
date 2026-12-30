@@ -27,6 +27,8 @@ import {
   Globe,
   Link2,
   ExternalLink,
+  Search,
+  Tag,
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import {
@@ -48,13 +50,16 @@ import {
 import {
   BookAvailabilityInfo,
   BookContextScope,
+  BookKeywordCandidate,
   ExternalArticleContext,
   ExtractedBookContext,
   checkBooksLocalAvailability,
   extractBookContextForPodcast,
+  extractBookKeywords,
   fetchExternalArticleForPodcast,
   hydrateBookFromLocalFile,
   hydrateBookFromTurso,
+  researchBookAndKeywords,
 } from '@/lib/audio/bookContextExtractor';
 import {
   PODCAST_VOICES,
@@ -145,7 +150,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   const [bookScope, setBookScope] = useState<BookContextScope>('up-to-progress');
   const [hostAVoice, setHostAVoice] = useState<string>(isSolis ? 'Kore' : 'Zephyr');
   const [hostBVoice, setHostBVoice] = useState<string>('Puck');
-  const [autoRenderAudio, setAutoRenderAudio] = useState(false);
+  const [autoRenderAudio, setAutoRenderAudio] = useState<boolean>(() => Boolean(geminiApiKey?.trim()));
 
   // Compact user-selectable sources (never auto-dump everything!)
   const [activeSeedDraft, setActiveSeedDraft] = useState<{ id: string; title: string; content: string } | null>(null);
@@ -163,6 +168,12 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   const [hydratePercent, setHydratePercent] = useState<number | null>(null);
   const attachFileInputRef = useRef<HTMLInputElement | null>(null);
   const attachTargetBookIdRef = useRef<string | null>(null);
+
+  // Selectable Book-Name & Book-Content Keywords + Auto-Research
+  const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
+  const [customKeywordInput, setCustomKeywordInput] = useState('');
+  const [isAutoResearching, setIsAutoResearching] = useState(false);
+  const [autoResearchOnGenerate, setAutoResearchOnGenerate] = useState(true);
 
   // External podcast sources (SSRF-hardened article URLs + opt-in Gemini Live Web Search)
   const [externalArticles, setExternalArticles] = useState<ExternalArticleContext[]>([]);
@@ -502,6 +513,30 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
         }
       }
 
+      // Auto-fetch verified external background articles for the book name + selected keywords when enabled
+      let mergedExternalArticles = [...externalArticles];
+      if (
+        autoResearchOnGenerate &&
+        format !== 'previously-on' &&
+        mergedExternalArticles.length === 0 &&
+        chosenBooks.length > 0
+      ) {
+        try {
+          setStatusMessage(`Researching background info for "${chosenBooks[0].title}" & selected keywords…`);
+          const found = await researchBookAndKeywords(
+            chosenBooks[0].title,
+            chosenBooks[0].author,
+            selectedKeywords
+          );
+          if (found.length > 0) {
+            mergedExternalArticles = found;
+            setExternalArticles(found);
+          }
+        } catch {
+          // Non-fatal: continue with book prose even if Wikipedia lookup fails
+        }
+      }
+
       const distinctVoices = ensureDistinctHostVoices(
         FORMAT_META[format].twoHost,
         hostAVoice,
@@ -510,8 +545,8 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
       setStatusMessage(
         geminiApiKey?.trim()
-          ? 'Synthesizing insightful podcast dialogue via Gemini 4 Hydrogen (enforcing depth & 2-host structure)…'
-          : 'Synthesizing local podcast script (add your BYOK Gemini key in Settings for deep 2-voice AI discussions)…'
+          ? 'Synthesizing multi-act podcast dialogue via BYOK Gemini (enforcing full depth & 2-host structure)…'
+          : 'Synthesizing local offline script (add your BYOK Gemini key in Settings for full multi-act AI discussions & studio voices)…'
       );
 
       const ep = await generatePodcastEpisode({
@@ -521,12 +556,14 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
         drafts: chosenDrafts,
         books: chosenBooks,
         bookContexts,
-        externalArticles,
+        externalArticles: mergedExternalArticles,
+        focusKeywords: selectedKeywords,
         enableWebSearch: enableWebSearch && format !== 'previously-on',
         highlights: chosenHighlights,
         hostAVoice: distinctVoices.hostAVoice,
         hostBVoice: distinctVoices.hostBVoice,
         apiKey: geminiApiKey,
+        onProgress: (msg) => setStatusMessage(msg),
       });
 
       await onSaveEpisode(ep);
@@ -536,13 +573,14 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       const estMin = Math.max(1, Math.round(wordCount / 145));
       const uniqueSpeakers = new Set(ep.turns.map((t) => t.speaker)).size;
       setStatusMessage(
-        `Generated "${ep.title}" — ${ep.turns.length} turns · ${wordCount} words (~${estMin} min) · ${uniqueSpeakers} host${uniqueSpeakers === 1 ? '' : 's'}${ep.showNotes.groundingLabel ? ` · ${ep.showNotes.groundingLabel}` : ''} (${ep.engineUsed === 'ai-gemini' ? 'BYOK Gemini 4' : ep.engineUsed === 'ai-local' ? 'On-Device AI' : 'Offline Fallback'}).`
+        `Generated "${ep.title}" — ${ep.turns.length} turns · ${wordCount} words (~${estMin} min) · ${uniqueSpeakers} host${uniqueSpeakers === 1 ? '' : 's'}${ep.showNotes.groundingLabel ? ` · ${ep.showNotes.groundingLabel}` : ''} (${ep.engineUsed === 'ai-gemini' ? 'BYOK Gemini' : ep.engineUsed === 'ai-local' ? 'On-Device AI' : 'Offline Fallback'}).`
       );
 
       if (autoRenderAudio && geminiApiKey?.trim()) {
         await handleRenderAudio(ep);
       }
     } catch (err) {
+      setStatusMessage(null);
       setErrorMessage((err as Error)?.message || 'Failed to generate podcast script.');
     } finally {
       setIsGeneratingScript(false);
@@ -566,6 +604,128 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       cancelled = true;
     };
   }, [books, isSolis]);
+
+  // Extract selectable keywords from the primary selected book's NAME + local DB prose
+  const primarySelectedBook = useMemo(() => {
+    if (isSolis) return null;
+    return books.find((b) => selectedBookIds.includes(b.id)) || books[0] || null;
+  }, [books, selectedBookIds, isSolis]);
+
+  const primaryBookHighlights = useMemo(() => {
+    if (!primarySelectedBook) return [];
+    return highlights.filter((h) => h.bookId === primarySelectedBook.id).map((h) => h.text);
+  }, [primarySelectedBook, highlights]);
+
+  const [dbProseForKeywords, setDbProseForKeywords] = useState<{ bookId: string; text: string } | null>(null);
+  const [customKeywordList, setCustomKeywordList] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!primarySelectedBook) return;
+    void extractBookContextForPodcast(primarySelectedBook, 'up-to-progress', 8_000).then((ctx) => {
+      if (!cancelled && ctx.grounded && ctx.text) {
+        setDbProseForKeywords({ bookId: primarySelectedBook.id, text: ctx.text });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [primarySelectedBook]);
+
+  const keywordCandidates = useMemo<BookKeywordCandidate[]>(() => {
+    if (!primarySelectedBook) return [];
+    const prose =
+      dbProseForKeywords?.bookId === primarySelectedBook.id ? dbProseForKeywords.text : undefined;
+    const base = extractBookKeywords(primarySelectedBook, prose, primaryBookHighlights);
+    const seen = new Set(base.map((k) => k.term.toLowerCase()));
+    const merged = [...base];
+    for (const custom of customKeywordList) {
+      if (!seen.has(custom.toLowerCase())) {
+        seen.add(custom.toLowerCase());
+        merged.push({ term: custom, source: 'custom' });
+      }
+    }
+    return merged;
+  }, [primarySelectedBook, dbProseForKeywords, primaryBookHighlights, customKeywordList]);
+
+  // Reset default selected title keywords cleanly during render when switching primary book (React 19 pattern)
+  const [prevKeywordBookId, setPrevKeywordBookId] = useState<string | null>(null);
+  const currentPrimaryBookId = primarySelectedBook?.id || null;
+  if (currentPrimaryBookId !== prevKeywordBookId) {
+    setPrevKeywordBookId(currentPrimaryBookId);
+    setSelectedKeywords(
+      primarySelectedBook
+        ? extractBookKeywords(primarySelectedBook, undefined, primaryBookHighlights)
+            .filter((k) => k.source === 'title')
+            .slice(0, 2)
+            .map((k) => k.term)
+        : []
+    );
+  }
+
+  const handleToggleKeyword = (term: string) => {
+    setSelectedKeywords((prev) =>
+      prev.includes(term) ? prev.filter((k) => k !== term) : [...prev, term].slice(0, 8)
+    );
+  };
+
+  const handleAddCustomKeyword = () => {
+    const clean = customKeywordInput.trim().slice(0, 42);
+    if (clean.length < 2) return;
+    setCustomKeywordList((prev) =>
+      prev.some((k) => k.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
+    );
+    setSelectedKeywords((prev) =>
+      prev.some((k) => k.toLowerCase() === clean.toLowerCase())
+        ? prev
+        : [...prev, clean].slice(0, 8)
+    );
+    setCustomKeywordInput('');
+  };
+
+  const handleAutoResearchBook = async () => {
+    const targetTitle =
+      primarySelectedBook?.title ||
+      activeSeedDraft?.title ||
+      writingEntries.find((e) => selectedEntryIds.includes(e.id))?.title ||
+      selectedKeywords[0] ||
+      '';
+    if (!targetTitle && selectedKeywords.length === 0) {
+      setErrorMessage('Select a book or add a keyword first so we know what to research.');
+      return;
+    }
+    setErrorMessage(null);
+    setIsAutoResearching(true);
+    try {
+      const found = await researchBookAndKeywords(
+        targetTitle,
+        primarySelectedBook?.author,
+        selectedKeywords
+      );
+      if (found.length === 0) {
+        setStatusMessage('No matching public reference articles found — try selecting broader keywords or enabling Live Web Search.');
+      } else {
+        setExternalArticles((prev) => {
+          const existingUrls = new Set(prev.map((a) => a.url));
+          const merged = [...prev];
+          for (const item of found) {
+            if (!existingUrls.has(item.url) && merged.length < 3) {
+              existingUrls.add(item.url);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setStatusMessage(
+          `Found ${found.length} external reference source${found.length === 1 ? '' : 's'} for "${targetTitle}" & selected keywords.`
+        );
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Auto-research failed.');
+    } finally {
+      setIsAutoResearching(false);
+    }
+  };
 
   const selectedMetadataOnlyBooks = useMemo(() => {
     if (isSolis) return [];
@@ -1216,39 +1376,149 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
             </>
           )}
 
+          {/* Selectable Book-Name & Book-Content Keywords (Steers Both Script & Auto-Research) */}
+          {!isSolis && (keywordCandidates.length > 0 || primarySelectedBook) && (
+            <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[var(--text-normal)] flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  <span>Book Name &amp; Topic Keywords (Select Focus Angles)</span>
+                </span>
+                <span className="text-[10px] text-[var(--text-faint)]">
+                  {selectedKeywords.length} selected (up to 8)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {keywordCandidates.map((kw) => {
+                  const active = selectedKeywords.includes(kw.term);
+                  return (
+                    <button
+                      key={`${kw.source}-${kw.term}`}
+                      type="button"
+                      onClick={() => handleToggleKeyword(kw.term)}
+                      title={
+                        kw.source === 'title'
+                          ? 'Extracted from the book name/author — click to focus & research'
+                          : kw.source === 'book'
+                            ? 'Extracted from your local DB book text — click to focus & research'
+                            : 'Custom focus keyword'
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--accent)]/20 text-[var(--accent)] border-[var(--accent)]/55'
+                          : 'bg-[var(--bg-secondary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
+                      }`}
+                    >
+                      <span>{kw.term}</span>
+                      <span className="text-[8px] font-mono uppercase opacity-65">
+                        {kw.source === 'title' ? 'name' : kw.source === 'book' ? 'book' : 'custom'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={customKeywordInput}
+                  onChange={(e) => setCustomKeywordInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomKeyword();
+                    }
+                  }}
+                  placeholder="Add your own focus keyword or angle from the book…"
+                  className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)] placeholder:text-[var(--text-faint)]"
+                />
+                <button
+                  type="button"
+                  disabled={customKeywordInput.trim().length < 2}
+                  onClick={handleAddCustomKeyword}
+                  className="px-2 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)] disabled:opacity-45"
+                >
+                  + Keyword
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* External Sources & Live Web Research (Opt-In Podcast Research Desk) */}
           <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-[var(--text-normal)] flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                <span>External Sources &amp; Web Research (Optional)</span>
+                <span>External Sources &amp; Auto-Research</span>
               </span>
-              <label
-                className={`flex items-center gap-1.5 text-[11px] ${
-                  !geminiApiKey?.trim() || format === 'previously-on'
-                    ? 'opacity-50 cursor-not-allowed'
-                    : 'cursor-pointer'
-                }`}
-                title={
-                  format === 'previously-on'
-                    ? 'Live Web Search is disabled on Spoiler-Free "Previously On…" to prevent spoilers.'
-                    : !geminiApiKey?.trim()
-                      ? 'Add your BYOK Gemini key in Settings to enable Live Web Research.'
-                      : 'Let Gemini 4 search the live web for author context, reviews, and related ideas.'
-                }
-              >
-                <input
-                  type="checkbox"
-                  disabled={!geminiApiKey?.trim() || format === 'previously-on'}
-                  checked={enableWebSearch && format !== 'previously-on'}
-                  onChange={(e) => setEnableWebSearch(e.target.checked)}
-                />
-                <span className="text-[var(--text-muted)]">Live Web Research (Google Search)</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                {!isSolis && (
+                  <label
+                    className={`flex items-center gap-1.5 text-[11px] ${
+                      format === 'previously-on' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
+                    title={
+                      format === 'previously-on'
+                        ? 'Disabled on Spoiler-Free "Previously On…" to prevent spoilers.'
+                        : 'Automatically look up background reference articles for the book name and selected keywords.'
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={format === 'previously-on'}
+                      checked={autoResearchOnGenerate && format !== 'previously-on'}
+                      onChange={(e) => setAutoResearchOnGenerate(e.target.checked)}
+                    />
+                    <span className="text-[var(--text-muted)]">Auto-lookup book &amp; keywords</span>
+                  </label>
+                )}
+                <label
+                  className={`flex items-center gap-1.5 text-[11px] ${
+                    !geminiApiKey?.trim() || format === 'previously-on'
+                      ? 'opacity-50 cursor-not-allowed'
+                      : 'cursor-pointer'
+                  }`}
+                  title={
+                    format === 'previously-on'
+                      ? 'Live Web Search is disabled on Spoiler-Free "Previously On…" to prevent spoilers.'
+                      : !geminiApiKey?.trim()
+                        ? 'Add your BYOK Gemini key in Settings to enable Live Web Research.'
+                        : 'Let Gemini search the live web for author context, reviews, and related ideas.'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!geminiApiKey?.trim() || format === 'previously-on'}
+                    checked={enableWebSearch && format !== 'previously-on'}
+                    onChange={(e) => setEnableWebSearch(e.target.checked)}
+                  />
+                  <span className="text-[var(--text-muted)]">Live Google Search (Gemini)</span>
+                </label>
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <div className="relative flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isAutoResearching || format === 'previously-on' || externalArticles.length >= 3}
+                onClick={() => void handleAutoResearchBook()}
+                title={
+                  format === 'previously-on'
+                    ? 'External lookup is disabled in spoiler-free mode.'
+                    : 'Automatically find verified background info for the book name and selected keywords'
+                }
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--accent)]/15 hover:bg-[var(--accent)]/25 border border-[var(--accent)]/40 text-[11px] font-medium text-[var(--accent)] flex items-center gap-1.5 disabled:opacity-45 shrink-0"
+              >
+                {isAutoResearching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>Auto-Find Info (Book + Keywords)</span>
+              </button>
+
+              <div className="relative flex-1 min-w-[200px]">
                 <Link2
                   className="w-3.5 h-3.5 text-[var(--text-faint)] absolute left-2.5 top-1/2 -translate-y-1/2"
                   aria-hidden="true"
@@ -1263,7 +1533,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       void handleAddExternalUrl();
                     }
                   }}
-                  placeholder="Paste an HTTPS article, review, essay, or Wikipedia URL to weave in…"
+                  placeholder="Or paste an HTTPS article, review, essay, or Wikipedia URL…"
                   className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)] placeholder:text-[var(--text-faint)]"
                 />
               </div>
@@ -1355,24 +1625,37 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
         {/* Generate CTA + Status */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={isGeneratingScript || Boolean(renderProgress)}
-            onClick={() => void handleGenerateScript()}
-            data-testid="generate-podcast-script-btn"
-            className="touch-target sm:min-h-0 px-4 py-2 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold flex items-center gap-2 transition-opacity disabled:opacity-50"
-          >
-            {isGeneratingScript ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={isGeneratingScript || Boolean(renderProgress)}
+              onClick={() => void handleGenerateScript()}
+              data-testid="generate-podcast-script-btn"
+              className="touch-target sm:min-h-0 px-4 py-2 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold flex items-center gap-2 transition-opacity disabled:opacity-50"
+            >
+              {isGeneratingScript ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>{isGeneratingScript ? 'Crafting Multi-Act Script…' : 'Generate Script & Insights'}</span>
+            </button>
+
+            {geminiApiKey?.trim() && (
+              <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoRenderAudio}
+                  onChange={(e) => setAutoRenderAudio(e.target.checked)}
+                />
+                <span>Auto-render 2-voice Studio .wav</span>
+              </label>
             )}
-            <span>{isGeneratingScript ? 'Crafting Script & Insights…' : 'Generate Script & Insights'}</span>
-          </button>
+          </div>
 
           <span className="text-[11px] text-[var(--text-faint)]">
             {geminiApiKey?.trim()
-              ? 'BYOK Gemini Flash + 10-voice WAV TTS ready'
+              ? 'BYOK Gemini 3.8 Flash + Studio Multi-Speaker WAV ready'
               : 'No Gemini key — offline script synthesis + Device Voice playback active'}
           </span>
         </div>
@@ -1484,6 +1767,19 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                         {activeEpisode.hostAName}
                         {FORMAT_META[activeEpisode.format].twoHost ? ` & ${activeEpisode.hostBName}` : ''}
                       </span>
+                      <span className="font-mono text-[10px] text-[var(--text-faint)]">
+                        {countEpisodeWords(activeEpisode.turns)} words · {activeEpisode.turns.length} turns
+                      </span>
+                      {audioUrl ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/50 border border-emerald-700/40 text-emerald-300 text-[10px] font-medium">
+                          Studio WAV ({activeEpisode.hostAVoice}
+                          {FORMAT_META[activeEpisode.format].twoHost ? ` & ${activeEpisode.hostBVoice}` : ''})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/40 border border-amber-700/40 text-amber-300 text-[10px] font-medium">
+                          Browser Preview Voice · Render .wav for Gemini Studio Voices
+                        </span>
+                      )}
                       {activeEpisode.showNotes.spoilerCapLabel && (
                         <span
                           data-testid="spoiler-free-badge"

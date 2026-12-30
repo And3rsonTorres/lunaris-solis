@@ -8,7 +8,10 @@ import {
   validateByokGeminiKey,
 } from '@/lib/security/apiGuard';
 
+export const maxDuration = 60;
+
 const MODEL_CANDIDATES = [
+  'gemini-3.8-flash',
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
 ] as const;
@@ -24,8 +27,18 @@ function extractHttpStatus(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err || '');
   if (/\b401\b|API_KEY_INVALID|UNAUTHENTICATED/i.test(msg)) return 401;
   if (/\b403\b|PERMISSION_DENIED/i.test(msg)) return 403;
+  if (/\b404\b|NOT_FOUND/i.test(msg)) return 404;
   if (/\b429\b|RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(msg)) return 429;
+  if (/timeout|timed out|ETIMEDOUT|AbortError/i.test(msg)) return 504;
   return 502;
+}
+
+function sanitizeUpstreamError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return raw
+    .replace(/AIzaSy[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/key=[0-9A-Za-z_-]+/gi, 'key=[REDACTED]')
+    .slice(0, 220);
 }
 
 export async function GET(request: NextRequest) {
@@ -48,7 +61,7 @@ export async function POST(request: NextRequest) {
   if (blocked) return blocked;
 
   const ip = getClientIp(request);
-  const limit = checkRateLimit('gemini-text', ip, 30, 60 * 1000);
+  const limit = checkRateLimit('gemini-text', ip, 40, 60 * 1000);
   if (!limit.allowed) {
     const res = NextResponse.json(
       { error: 'Rate limit exceeded. Please wait a moment and try again.' },
@@ -85,15 +98,15 @@ export async function POST(request: NextRequest) {
         NextResponse.json({ error: 'Prompt is required.' }, { status: 400 })
       );
     }
-    if (prompt.length > 40_000) {
+    if (prompt.length > 48_000) {
       return applyApiSecurityHeaders(
-        NextResponse.json({ error: 'Prompt exceeds 40,000 character limit.' }, { status: 413 })
+        NextResponse.json({ error: 'Prompt exceeds 48,000 character limit.' }, { status: 413 })
       );
     }
 
     const ai = new GoogleGenAI({
       apiKey: activeKey,
-      httpOptions: { timeout: enableWebSearch ? 45_000 : 25_000 },
+      httpOptions: { timeout: 50_000 },
     });
 
     // Optional SSE streaming path for progressive answers (e.g. Ask-Book AI)
@@ -116,13 +129,17 @@ export async function POST(request: NextRequest) {
             });
             for await (const ev of events) {
               const e = ev as { event_type?: string; delta?: { type?: string; text?: string } };
-              if (e.event_type === 'content.delta' && e.delta?.type === 'text' && e.delta.text) {
+              if (
+                (e.event_type === 'step.delta' || e.event_type === 'content.delta') &&
+                e.delta?.type === 'text' &&
+                e.delta.text
+              ) {
                 controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: e.delta.text })}\n\n`));
               }
             }
             controller.enqueue(encoder.encode('data: [DONE]\n\n'));
           } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Stream error';
+            const msg = sanitizeUpstreamError(err) || 'Stream error';
             controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: msg })}\n\n`));
           } finally {
             controller.close();
@@ -140,8 +157,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const extractWebSources = (outputs: unknown): Array<{ title: string; url: string }> => {
-      if (!Array.isArray(outputs)) return [];
+    const extractWebSources = (items: unknown): Array<{ title: string; url: string }> => {
+      if (!Array.isArray(items)) return [];
       const seen = new Set<string>();
       const found: Array<{ title: string; url: string }> = [];
       const pushUrl = (rawUrl: unknown, rawTitle: unknown) => {
@@ -162,19 +179,28 @@ export async function POST(request: NextRequest) {
         found.push({ title, url: cleanUrl });
       };
 
-      for (const item of outputs) {
+      const scanAnnotations = (annotations: unknown) => {
+        if (!Array.isArray(annotations)) return;
+        for (const ann of annotations) {
+          if (ann && typeof ann === 'object') {
+            const a = ann as Record<string, unknown>;
+            pushUrl(a.url || a.uri, a.title);
+          }
+        }
+      };
+
+      for (const item of items) {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
-        // Text annotations (url_citation)
-        if (Array.isArray(rec.annotations)) {
-          for (const ann of rec.annotations) {
-            if (ann && typeof ann === 'object') {
-              const a = ann as Record<string, unknown>;
-              pushUrl(a.url || a.uri, a.title);
+        scanAnnotations(rec.annotations);
+        // May 2026+ Interactions API steps schema: step.content[].annotations
+        if (Array.isArray(rec.content)) {
+          for (const part of rec.content) {
+            if (part && typeof part === 'object') {
+              scanAnnotations((part as Record<string, unknown>).annotations);
             }
           }
         }
-        // google_search_result items
         if (rec.type === 'google_search_result' && Array.isArray(rec.result)) {
           for (const r of rec.result) {
             if (r && typeof r === 'object') {
@@ -189,18 +215,18 @@ export async function POST(request: NextRequest) {
 
     // Standard Interactions API call (no deprecated temperature/top_p/top_k; store: false for Pure BYOK privacy)
     let lastStatus = 502;
+    let lastErrorDetail = '';
     for (const model of MODEL_CANDIDATES) {
       try {
         const interaction = await ai.interactions.create({
           model,
           input: wantsJson
-            ? `${prompt}\n\nRespond with valid JSON only (no markdown fences).`
+            ? `${prompt}\n\nRespond with valid JSON only (no markdown fences, no commentary outside JSON).`
             : prompt,
           ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
           ...(enableWebSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
           generation_config: {
             thinking_level: thinkingLevel,
-            // Gemini 4 Hydrogen shares one 1M window across input, thinking, and output; keep >= 32,768
             max_output_tokens: 32_768,
           },
           store: false,
@@ -209,11 +235,17 @@ export async function POST(request: NextRequest) {
         const text = (interaction.output_text || '').trim();
         if (text) {
           const rawInteraction = interaction as unknown as {
+            steps?: unknown;
             outputs?: unknown;
-            response?: { outputs?: unknown };
+            response?: { steps?: unknown; outputs?: unknown };
           };
           const webSources = enableWebSearch
-            ? extractWebSources(rawInteraction.outputs ?? rawInteraction.response?.outputs)
+            ? extractWebSources([
+                ...(Array.isArray(rawInteraction.steps) ? rawInteraction.steps : []),
+                ...(Array.isArray(rawInteraction.outputs) ? rawInteraction.outputs : []),
+                ...(Array.isArray(rawInteraction.response?.steps) ? rawInteraction.response.steps : []),
+                ...(Array.isArray(rawInteraction.response?.outputs) ? rawInteraction.response.outputs : []),
+              ])
             : [];
           return applyApiSecurityHeaders(
             NextResponse.json({
@@ -227,22 +259,32 @@ export async function POST(request: NextRequest) {
         }
       } catch (err) {
         lastStatus = extractHttpStatus(err);
-        if (lastStatus === 401 || lastStatus === 403 || lastStatus === 429) {
+        lastErrorDetail = sanitizeUpstreamError(err);
+        // Only abort fallback chain on 401 (bad API key) or 429 (quota);
+        // Continue trying fallback models on 403/404/5xx (e.g. tier-gated Gemini 4 models)
+        if (lastStatus === 401 || lastStatus === 429) {
           break;
         }
       }
     }
 
-    const clientStatus = lastStatus === 401 || lastStatus === 403 || lastStatus === 429 ? lastStatus : 502;
+    const clientStatus =
+      lastStatus === 401 || lastStatus === 403 || lastStatus === 429 || lastStatus === 504
+        ? lastStatus
+        : 502;
     return applyApiSecurityHeaders(
       NextResponse.json(
         {
           error:
-            clientStatus === 401 || clientStatus === 403
-              ? 'Your Gemini API key was rejected upstream. Verify the key in Settings.'
+            clientStatus === 401
+              ? 'Your Gemini API key was rejected upstream (401). Verify the key in Settings.'
+              : clientStatus === 403
+              ? `Gemini API denied access (403). Check your key permissions in Google AI Studio.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`
               : clientStatus === 429
-              ? 'Gemini API quota exceeded for your key.'
-              : 'Gemini upstream request failed.',
+              ? 'Gemini API quota exceeded for your key (429). Wait a moment and retry.'
+              : clientStatus === 504
+              ? 'Gemini took too long to respond (timeout). Please retry.'
+              : `Gemini upstream request failed.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`,
         },
         { status: clientStatus }
       )

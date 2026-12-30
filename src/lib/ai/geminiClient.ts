@@ -30,13 +30,24 @@ export async function checkServerGeminiAvailable(): Promise<boolean> {
   return false;
 }
 
-export async function callGeminiProxy(
+export interface GeminiProxyResult {
+  ok: boolean;
+  data?: GeminiProxyResponse;
+  error?: string;
+  status?: number;
+}
+
+export async function callGeminiProxyDetailed(
   req: GeminiProxyRequest
-): Promise<GeminiProxyResponse | null> {
-  if (typeof window === 'undefined') return null;
+): Promise<GeminiProxyResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, error: 'Gemini proxy must be called from the browser.' };
+  }
 
   const trimmedKey = req.userApiKey?.trim() || '';
-  if (trimmedKey.length < 20) return null;
+  if (trimmedKey.length < 20) {
+    return { ok: false, status: 401, error: 'Missing or invalid Gemini API key in Settings.' };
+  }
 
   try {
     const res = await fetch('/api/gemini', {
@@ -48,26 +59,47 @@ export async function callGeminiProxy(
       }),
     });
 
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return null;
-    }
-
-    const data = await res.json();
-    if (typeof data?.text === 'string' && data.text.trim().length > 0) {
       return {
-        text: data.text.trim(),
-        model: data.model || 'gemini-4-hydrogen',
-        gateway: data.gateway || 'ai-studio',
-        engineUsed: 'gemini',
-        ...(Array.isArray(data.webSources) && data.webSources.length > 0
-          ? { webSources: data.webSources }
-          : {}),
+        ok: false,
+        status: res.status,
+        error:
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : `Gemini proxy returned HTTP ${res.status}.`,
       };
     }
-    return null;
-  } catch {
-    return null;
+
+    if (typeof data?.text === 'string' && data.text.trim().length > 0) {
+      return {
+        ok: true,
+        status: res.status,
+        data: {
+          text: data.text.trim(),
+          model: data.model || 'gemini-3.8-flash',
+          gateway: data.gateway || 'ai-studio',
+          engineUsed: 'gemini',
+          ...(Array.isArray(data.webSources) && data.webSources.length > 0
+            ? { webSources: data.webSources }
+            : {}),
+        },
+      };
+    }
+    return { ok: false, status: res.status, error: 'Gemini returned an empty response.' };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error calling Gemini proxy.',
+    };
   }
+}
+
+export async function callGeminiProxy(
+  req: GeminiProxyRequest
+): Promise<GeminiProxyResponse | null> {
+  const result = await callGeminiProxyDetailed(req);
+  return result.ok && result.data ? result.data : null;
 }
 
 /**

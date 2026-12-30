@@ -22,11 +22,11 @@ export const PODCAST_VOICES: readonly PodcastVoiceOption[] = [
 
 const TARGET_SAMPLE_RATE = 24_000;
 const PAUSE_BETWEEN_TURNS_SEC = 0.42;
+const PAUSE_BETWEEN_SCENES_SEC = 0.36;
+const SCENE_TURN_CHUNK_SIZE = 4;
 
-const HOST_A_STYLE =
-  'Warm, unhurried podcast host speaking at a natural, relaxed conversational pace with thoughtful pauses.';
-const HOST_B_STYLE =
-  'Curious, expressive podcast co-host speaking at a natural conversational pace with lively inflection, never rushed.';
+const HOST_A_STYLE = 'warm, thoughtful, unhurried podcast host';
+const HOST_B_STYLE = 'curious, expressive, conversational podcast co-host';
 
 function resolveDistinctVoicesForEpisode(episode: PodcastEpisode): { voiceA: string; voiceB: string } {
   const voiceA = episode.hostAVoice?.trim() || 'Kore';
@@ -98,17 +98,56 @@ function resampleMono(input: Float32Array, srcRate: number, dstRate: number): Fl
   return out;
 }
 
+function decodeToResampledMono(decoded: AudioBuffer): Float32Array {
+  const mono = new Float32Array(decoded.length);
+  for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+    const chData = decoded.getChannelData(ch);
+    for (let s = 0; s < decoded.length; s++) {
+      mono[s] += chData[s] / decoded.numberOfChannels;
+    }
+  }
+  return resampleMono(mono, decoded.sampleRate, TARGET_SAMPLE_RATE);
+}
+
 export interface SynthesizeWavProgress {
   completedTurns: number;
   totalTurns: number;
   statusMessage: string;
 }
 
+async function fetchTtsWithRetry(
+  payload: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  onRateWait?: (retrySec: number) => void
+): Promise<Response> {
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    res = await fetch('/api/gemini/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (res.status === 429 && attempt === 0) {
+      const retryAfter = Math.min(12, Math.max(3, Number(res.headers.get('Retry-After')) || 4));
+      onRateWait?.(retryAfter);
+      await new Promise((r) => setTimeout(r, retryAfter * 1000));
+      continue;
+    }
+    break;
+  }
+  if (!res) {
+    throw new Error('TTS request failed to reach server.');
+  }
+  return res;
+}
+
 /**
- * Synthesizes every turn of a PodcastEpisode via BYOK /api/gemini/tts,
- * stitches all turns into a single 24 kHz mono WAV Blob with natural 420 ms pauses,
- * enforces unmistakably distinct voices for Host A & Host B, and returns sample-accurate
- * per-turn startTime/endTime timestamps.
+ * Synthesizes a PodcastEpisode via BYOK Gemini 3.8 Flash TTS (/api/gemini/tts, v1beta),
+ * using coherent 4-turn multi-speaker scenes for 2-host episodes (natural back-and-forth
+ * chemistry, unmistakably distinct voices, 4–6 calls for a 10-minute Deep Dive) with
+ * automatic per-turn fallback if any scene truncates or errors, stitched into a single
+ * 24 kHz mono WAV Blob with click-to-seek turn timestamps.
  */
 export async function synthesizePodcastWav(
   episode: PodcastEpisode,
@@ -116,8 +155,8 @@ export async function synthesizePodcastWav(
   options: {
     onProgress?: (p: SynthesizeWavProgress) => void;
     signal?: AbortSignal;
-    /** Optional 1-call multi-speaker mode (defaults to false so per-turn synthesis guarantees distinct voices, exact timestamps, and zero 30s truncation) */
-    fastMultiSpeaker?: boolean;
+    /** Force single per-turn synthesis instead of 4-turn multi-speaker scenes */
+    forcePerTurn?: boolean;
   } = {}
 ): Promise<{ blob: Blob; durationSec: number; timedTurns: PodcastTurn[] }> {
   const cleanKey = apiKey.trim();
@@ -137,156 +176,169 @@ export async function synthesizePodcastWav(
   }
 
   const { voiceA, voiceB } = resolveDistinctVoicesForEpisode(episode);
-  const totalWords = episode.turns.reduce(
-    (sum, t) => sum + t.text.trim().split(/\s+/).filter(Boolean).length,
-    0
-  );
-  // Minimum plausible duration at 210 WPM — rejects truncated/rushed 30-second single-call audio
-  const minPlausibleDurationSec = Math.max(12, (totalWords / 210) * 60);
-
-  // Opt-in Fast Multi-Speaker path (with strict duration sanity gate)
-  const useFastMulti = options.fastMultiSpeaker === true && episode.turns.length > 1;
-  if (useFastMulti) {
-    try {
-      options.onProgress?.({
-        completedTurns: 0,
-        totalTurns: episode.turns.length,
-        statusMessage: `Synthesizing ${episode.turns.length}-turn multi-speaker dialogue (${voiceA} & ${voiceB})…`,
-      });
-      const multiRes = await fetch('/api/gemini/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          turns: episode.turns.map((t) => ({
-            speaker: t.speakerName,
-            voice: t.speaker === 'hostB' ? voiceB : voiceA,
-            style: t.speaker === 'hostB' ? HOST_B_STYLE : HOST_A_STYLE,
-            text: t.text,
-          })),
-          userApiKey: cleanKey,
-        }),
-        signal: options.signal,
-      });
-
-      if (multiRes.ok) {
-        const rawBuf = await multiRes.arrayBuffer();
-        const blob = new Blob([rawBuf], { type: multiRes.headers.get('Content-Type') || 'audio/wav' });
-        const probeCtx = new AudioCtx();
-        let durationSec = 0;
-        try {
-          const decoded = await probeCtx.decodeAudioData(rawBuf.slice(0));
-          durationSec = Number(decoded.duration.toFixed(2));
-        } finally {
-          await probeCtx.close().catch(() => {});
-        }
-        if (durationSec >= minPlausibleDurationSec) {
-          const totalChars = episode.turns.reduce((sum, t) => sum + Math.max(1, t.text.length), 0) || 1;
-          let cursor = 0;
-          const timedTurns: PodcastTurn[] = episode.turns.map((t) => {
-            const span = (Math.max(1, t.text.length) / totalChars) * durationSec;
-            const startTime = Number(cursor.toFixed(2));
-            cursor += span;
-            const endTime = Number(Math.min(durationSec, cursor).toFixed(2));
-            return { ...t, startTime, endTime };
-          });
-          options.onProgress?.({
-            completedTurns: episode.turns.length,
-            totalTurns: episode.turns.length,
-            statusMessage: 'Podcast audio ready!',
-          });
-          return { blob, durationSec, timedTurns };
-        }
-        // Too short/truncated — fall through to guaranteed per-turn multi-voice stitching
-      } else if (multiRes.status === 401 || multiRes.status === 403) {
-        const errBody = await multiRes.json().catch(() => ({}));
-        throw new Error((errBody as { error?: string })?.error || 'Gemini API key rejected.');
-      }
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') throw err;
-      // Fall through to guaranteed per-turn WAV stitching
-    }
-  }
+  const hasTwoHosts = episode.turns.some((t) => t.speaker === 'hostB');
+  const useChunkedMultiSpeaker = !options.forcePerTurn && hasTwoHosts && episode.turns.length >= 2;
 
   const audioCtx = new AudioCtx();
   const segments: Float32Array[] = [];
   const timedTurns: PodcastTurn[] = [];
-  const pauseSamples = Math.round(TARGET_SAMPLE_RATE * PAUSE_BETWEEN_TURNS_SEC);
+  const turnPauseSamples = Math.round(TARGET_SAMPLE_RATE * PAUSE_BETWEEN_TURNS_SEC);
+  const scenePauseSamples = Math.round(TARGET_SAMPLE_RATE * PAUSE_BETWEEN_SCENES_SEC);
   let cursorSamples = 0;
 
+  const synthesizeSingleTurn = async (turn: PodcastTurn, index: number) => {
+    const isB = turn.speaker === 'hostB';
+    const voice = isB ? voiceB : voiceA;
+    const style = isB ? HOST_B_STYLE : HOST_A_STYLE;
+
+    options.onProgress?.({
+      completedTurns: index,
+      totalTurns: episode.turns.length,
+      statusMessage: `Rendering turn ${index + 1} of ${episode.turns.length} (${turn.speakerName} · ${voice})…`,
+    });
+
+    const res = await fetchTtsWithRetry(
+      {
+        text: turn.text,
+        voice,
+        speaker: turn.speakerName,
+        style,
+        userApiKey: cleanKey,
+      },
+      options.signal,
+      (retryAfter) =>
+        options.onProgress?.({
+          completedTurns: index,
+          totalTurns: episode.turns.length,
+          statusMessage: `Pausing ${retryAfter}s for Gemini TTS rate limit…`,
+        })
+    );
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(
+        (errBody as { error?: string })?.error ||
+          `TTS synthesis failed on turn ${index + 1} (HTTP ${res.status}).`
+      );
+    }
+
+    const rawBuf = await res.arrayBuffer();
+    const decoded = await audioCtx.decodeAudioData(rawBuf.slice(0));
+    const resampled = decodeToResampledMono(decoded);
+
+    const startTime = Number((cursorSamples / TARGET_SAMPLE_RATE).toFixed(2));
+    cursorSamples += resampled.length;
+    const endTime = Number((cursorSamples / TARGET_SAMPLE_RATE).toFixed(2));
+
+    segments.push(resampled);
+    timedTurns.push({ ...turn, startTime, endTime });
+
+    if (index < episode.turns.length - 1) {
+      segments.push(new Float32Array(turnPauseSamples));
+      cursorSamples += turnPauseSamples;
+    }
+  };
+
   try {
-    for (let i = 0; i < episode.turns.length; i++) {
-      if (options.signal?.aborted) {
-        throw new DOMException('Podcast rendering cancelled', 'AbortError');
-      }
+    if (useChunkedMultiSpeaker) {
+      const totalScenes = Math.ceil(episode.turns.length / SCENE_TURN_CHUNK_SIZE);
+      for (let startIdx = 0; startIdx < episode.turns.length; startIdx += SCENE_TURN_CHUNK_SIZE) {
+        if (options.signal?.aborted) {
+          throw new DOMException('Podcast rendering cancelled', 'AbortError');
+        }
+        const sceneNum = Math.floor(startIdx / SCENE_TURN_CHUNK_SIZE) + 1;
+        const chunk = episode.turns.slice(startIdx, startIdx + SCENE_TURN_CHUNK_SIZE);
+        const chunkSpeakers = new Set(chunk.map((t) => t.speaker));
 
-      const turn = episode.turns[i];
-      const isB = turn.speaker === 'hostB';
-      const voice = isB ? voiceB : voiceA;
-      const style = isB ? HOST_B_STYLE : HOST_A_STYLE;
-      options.onProgress?.({
-        completedTurns: i,
-        totalTurns: episode.turns.length,
-        statusMessage: `Rendering turn ${i + 1} of ${episode.turns.length} (${turn.speakerName} · ${voice})…`,
-      });
-
-      let res: Response | null = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        res = await fetch('/api/gemini/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: turn.text,
-            voice,
-            speaker: turn.speakerName,
-            style,
-            userApiKey: cleanKey,
-          }),
-          signal: options.signal,
-        });
-        if (res.status === 429 && attempt === 0) {
-          const retryAfter = Math.min(10, Math.max(2, Number(res.headers.get('Retry-After')) || 3));
-          options.onProgress?.({
-            completedTurns: i,
-            totalTurns: episode.turns.length,
-            statusMessage: `Pausing ${retryAfter}s for TTS rate limit…`,
-          });
-          await new Promise((r) => setTimeout(r, retryAfter * 1000));
+        // If a tail chunk only has 1 speaker, render per turn directly
+        if (chunkSpeakers.size < 2) {
+          for (let j = 0; j < chunk.length; j++) {
+            await synthesizeSingleTurn(chunk[j], startIdx + j);
+          }
           continue;
         }
-        break;
-      }
 
-      if (!res || !res.ok) {
-        const errBody = await res?.json().catch(() => ({}));
-        throw new Error(
-          (errBody as { error?: string })?.error ||
-            `TTS synthesis failed on turn ${i + 1} (HTTP ${res?.status || 500}).`
-        );
-      }
+        options.onProgress?.({
+          completedTurns: startIdx,
+          totalTurns: episode.turns.length,
+          statusMessage: `Synthesizing Scene ${sceneNum}/${totalScenes} (${voiceA} & ${voiceB} · turns ${startIdx + 1}–${startIdx + chunk.length})…`,
+        });
 
-      const rawBuf = await res.arrayBuffer();
-      const decoded = await audioCtx.decodeAudioData(rawBuf.slice(0));
+        let sceneSucceeded = false;
+        try {
+          const res = await fetchTtsWithRetry(
+            {
+              turns: chunk.map((t) => ({
+                speaker: t.speakerName,
+                voice: t.speaker === 'hostB' ? voiceB : voiceA,
+                style: t.speaker === 'hostB' ? HOST_B_STYLE : HOST_A_STYLE,
+                text: t.text,
+              })),
+              userApiKey: cleanKey,
+            },
+            options.signal,
+            (retryAfter) =>
+              options.onProgress?.({
+                completedTurns: startIdx,
+                totalTurns: episode.turns.length,
+                statusMessage: `Pausing ${retryAfter}s for Gemini TTS rate limit…`,
+              })
+          );
 
-      // Mix down to mono
-      const mono = new Float32Array(decoded.length);
-      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
-        const chData = decoded.getChannelData(ch);
-        for (let s = 0; s < decoded.length; s++) {
-          mono[s] += chData[s] / decoded.numberOfChannels;
+          if (res.status === 401 || res.status === 403) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error((errBody as { error?: string })?.error || `Gemini TTS rejected request (HTTP ${res.status}).`);
+          }
+
+          if (res.ok) {
+            const rawBuf = await res.arrayBuffer();
+            const decoded = await audioCtx.decodeAudioData(rawBuf.slice(0));
+            const resampled = decodeToResampledMono(decoded);
+            const sceneDurationSec = resampled.length / TARGET_SAMPLE_RATE;
+            const sceneWords = chunk.reduce(
+              (sum, t) => sum + t.text.trim().split(/\s+/).filter(Boolean).length,
+              0
+            );
+            // Sanity check: reject clearly truncated scenes (< 225 WPM floor)
+            const minSceneSec = Math.max(4, (sceneWords / 225) * 60);
+            if (sceneDurationSec >= minSceneSec) {
+              const sceneStartSec = cursorSamples / TARGET_SAMPLE_RATE;
+              const totalChars = chunk.reduce((sum, t) => sum + Math.max(1, t.text.length), 0) || 1;
+              let relCursor = sceneStartSec;
+              for (const t of chunk) {
+                const span = (Math.max(1, t.text.length) / totalChars) * sceneDurationSec;
+                const startTime = Number(relCursor.toFixed(2));
+                relCursor += span;
+                const endTime = Number(relCursor.toFixed(2));
+                timedTurns.push({ ...t, startTime, endTime });
+              }
+              segments.push(resampled);
+              cursorSamples += resampled.length;
+              if (startIdx + chunk.length < episode.turns.length) {
+                segments.push(new Float32Array(scenePauseSamples));
+                cursorSamples += scenePauseSamples;
+              }
+              sceneSucceeded = true;
+            }
+          }
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError') throw err;
+          if (/rejected|401|403/i.test((err as Error)?.message || '')) throw err;
+        }
+
+        if (!sceneSucceeded) {
+          // Graceful per-turn fallback for this chunk so rendering never silently degrades
+          for (let j = 0; j < chunk.length; j++) {
+            await synthesizeSingleTurn(chunk[j], startIdx + j);
+          }
         }
       }
-      const resampled = resampleMono(mono, decoded.sampleRate, TARGET_SAMPLE_RATE);
-
-      const startTime = Number((cursorSamples / TARGET_SAMPLE_RATE).toFixed(2));
-      cursorSamples += resampled.length;
-      const endTime = Number((cursorSamples / TARGET_SAMPLE_RATE).toFixed(2));
-
-      segments.push(resampled);
-      timedTurns.push({ ...turn, startTime, endTime });
-
-      if (i < episode.turns.length - 1) {
-        segments.push(new Float32Array(pauseSamples));
-        cursorSamples += pauseSamples;
+    } else {
+      for (let i = 0; i < episode.turns.length; i++) {
+        if (options.signal?.aborted) {
+          throw new DOMException('Podcast rendering cancelled', 'AbortError');
+        }
+        await synthesizeSingleTurn(episode.turns[i], i);
       }
     }
 
@@ -304,7 +356,7 @@ export async function synthesizePodcastWav(
     options.onProgress?.({
       completedTurns: episode.turns.length,
       totalTurns: episode.turns.length,
-      statusMessage: 'Podcast audio ready!',
+      statusMessage: 'Studio podcast audio ready!',
     });
 
     return { blob, durationSec, timedTurns };
@@ -320,8 +372,57 @@ export interface WebSpeechEpisodeController {
   setRate: (rate: number) => void;
 }
 
+const FEMALE_VOICE_HINTS =
+  /female|samantha|victoria|karen|moira|tessa|zira|aria|jenny|ava|allison|susan|serena|kate|emma|sonia|libby|google us english/i;
+const MALE_VOICE_HINTS =
+  /\bmale\b|david|mark|alex|daniel|fred|guy|ryan|andrew|brian|christopher|george|oliver|arthur|thomas|james|google uk english male/i;
+
 /**
- * Zero-key fallback player using browser Web Speech API with distinct voices/pitches for Host A & Host B.
+ * Splits a long spoken turn into <= 175-character sentence chunks so Chrome/Edge
+ * Web Speech API never hits its notorious 15-second utterance cutoff bug.
+ */
+function chunkTurnForWebSpeech(text: string): string[] {
+  const sentences = text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/(?<=[.!?])\s+/)
+    .filter(Boolean);
+  const chunks: string[] = [];
+  let current = '';
+  for (const s of sentences) {
+    if (s.length > 175) {
+      if (current) {
+        chunks.push(current.trim());
+        current = '';
+      }
+      // Split long clause on comma/semicolon/dash
+      const subParts = s.split(/(?<=[,;—–])\s+/);
+      let subCur = '';
+      for (const p of subParts) {
+        if ((subCur + ' ' + p).trim().length > 175 && subCur) {
+          chunks.push(subCur.trim());
+          subCur = p;
+        } else {
+          subCur = (subCur + ' ' + p).trim();
+        }
+      }
+      if (subCur) chunks.push(subCur.trim());
+      continue;
+    }
+    if ((current + ' ' + s).trim().length > 175 && current) {
+      chunks.push(current.trim());
+      current = s;
+    } else {
+      current = (current + ' ' + s).trim();
+    }
+  }
+  if (current) chunks.push(current.trim());
+  return chunks.length > 0 ? chunks : [text.slice(0, 175)];
+}
+
+/**
+ * Zero-key fallback player using browser Web Speech API with sentence chunking
+ * (fixes Chrome's 15s cutoff), contrasting male/female voice pairing, and natural pauses.
  */
 export function createWebSpeechEpisodePlayer(
   turns: PodcastTurn[],
@@ -334,7 +435,8 @@ export function createWebSpeechEpisodePlayer(
   let activeIndex = 0;
   let rate = 0.94;
   let stopped = false;
-  let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let generation = 0;
 
   const pickVoices = (): { voiceA: SpeechSynthesisVoice | null; voiceB: SpeechSynthesisVoice | null } => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -345,9 +447,13 @@ export function createWebSpeechEpisodePlayer(
     const pool = enVoices.length >= 2 ? enVoices : voices;
     if (pool.length === 0) return { voiceA: null, voiceB: null };
 
-    const voiceA = pool[0];
-    // Prefer a genuinely different voice name (and ideally different regional accent or gender hint) for Host B
+    // Pair genuinely contrasting voices (prefer Female-hint for Host A + Male-hint for Host B)
+    const female = pool.find((v) => FEMALE_VOICE_HINTS.test(v.name) && !MALE_VOICE_HINTS.test(v.name));
+    const male = pool.find((v) => MALE_VOICE_HINTS.test(v.name) && v.name !== female?.name);
+
+    const voiceA = female || pool[0];
     const voiceB =
+      male ||
       pool.find((v) => v.name !== voiceA.name && v.lang !== voiceA.lang) ||
       pool.find((v) => v.name !== voiceA.name) ||
       voiceA;
@@ -355,47 +461,66 @@ export function createWebSpeechEpisodePlayer(
     return { voiceA, voiceB };
   };
 
-  const clearPauseTimer = () => {
-    if (pauseTimer !== null) {
-      clearTimeout(pauseTimer);
-      pauseTimer = null;
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
     }
   };
 
   const speakTurn = (idx: number) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    clearPauseTimer();
+    clearTimer();
     if (stopped || idx < 0 || idx >= turns.length) {
       callbacks.onPlayingChange(false);
       if (!stopped && idx >= turns.length) callbacks.onEnded();
       return;
     }
+
+    const myGen = ++generation;
     activeIndex = idx;
     callbacks.onTurnChange(idx);
     callbacks.onPlayingChange(true);
 
     const turn = turns[idx];
+    const chunks = chunkTurnForWebSpeech(turn.text);
     const { voiceA, voiceB } = pickVoices();
-    const utter = new SpeechSynthesisUtterance(turn.text);
-    utter.rate = Math.max(0.75, Math.min(2.0, rate));
-    if (turn.speaker === 'hostB') {
-      if (voiceB) utter.voice = voiceB;
-      utter.pitch = 0.86;
-    } else {
-      if (voiceA) utter.voice = voiceA;
-      utter.pitch = 1.05;
-    }
-    utter.onend = () => {
-      if (stopped) return;
-      pauseTimer = setTimeout(() => {
-        if (!stopped) speakTurn(idx + 1);
-      }, 360);
+
+    const speakChunk = (chunkIdx: number) => {
+      if (stopped || myGen !== generation) return;
+      if (chunkIdx >= chunks.length) {
+        timer = setTimeout(() => {
+          if (!stopped && myGen === generation) speakTurn(idx + 1);
+        }, 380);
+        return;
+      }
+
+      const utter = new SpeechSynthesisUtterance(chunks[chunkIdx]);
+      utter.rate = Math.max(0.75, Math.min(2.0, rate));
+      if (turn.speaker === 'hostB') {
+        if (voiceB) utter.voice = voiceB;
+        utter.pitch = 0.84;
+      } else {
+        if (voiceA) utter.voice = voiceA;
+        utter.pitch = 1.06;
+      }
+      utter.onend = () => {
+        if (stopped || myGen !== generation) return;
+        speakChunk(chunkIdx + 1);
+      };
+      utter.onerror = (ev) => {
+        if (stopped || myGen !== generation) return;
+        if (ev.error === 'canceled' || ev.error === 'interrupted') return;
+        callbacks.onPlayingChange(false);
+      };
+      window.speechSynthesis.speak(utter);
     };
-    utter.onerror = () => {
-      callbacks.onPlayingChange(false);
-    };
+
+    // Chrome bug fix: wait 45ms after cancel() before starting a fresh utterance
     window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
+    timer = setTimeout(() => {
+      if (!stopped && myGen === generation) speakChunk(0);
+    }, 45);
   };
 
   return {
@@ -405,7 +530,8 @@ export function createWebSpeechEpisodePlayer(
     },
     pause: () => {
       stopped = true;
-      clearPauseTimer();
+      generation++;
+      clearTimer();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -413,7 +539,8 @@ export function createWebSpeechEpisodePlayer(
     },
     stop: () => {
       stopped = true;
-      clearPauseTimer();
+      generation++;
+      clearTimer();
       activeIndex = 0;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();

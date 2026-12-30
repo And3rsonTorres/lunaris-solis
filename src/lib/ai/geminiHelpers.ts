@@ -10,7 +10,7 @@ export interface SpeechMetadataContentItem {
   text: string;
   annotations: Array<{
     type: 'speech_metadata';
-    speaker: string;
+    speaker?: string;
     style?: string;
   }>;
 }
@@ -20,23 +20,41 @@ export interface SpeechConfigEntry {
   voice: string;
 }
 
+export interface TtsUserInputStep {
+  type: 'user_input';
+  content: SpeechMetadataContentItem[];
+}
+
+export type TtsGenerationSpeechConfig =
+  | Array<{ voice: string }>
+  | { speakers: SpeechConfigEntry[] };
+
 /**
- * Builds Gemini 3.8 TTS Interactions API input items & speech_config from 1 or more speaker turns.
- * Places speaker & style strictly in `annotations` (`speech_metadata`) so `text` is spoken verbatim.
+ * Builds Gemini 3.8 TTS Interactions API (v1beta) payload from 1 or more speaker turns.
+ * - Places speaker & style strictly in `annotations` (`speech_metadata`) so `text` is spoken verbatim.
+ * - Wraps content inside `[{ type: 'user_input', content }]` per official Gemini 3.8 TTS Interactions schema.
+ * - Formats `generationSpeechConfig` as `[{ voice }]` for single-speaker and `{ speakers: [...] }` for multi-speaker.
  */
 export function buildTtsInteractionsPayload(
   turns: SpeechTurnInput[],
   allowedVoices: ReadonlySet<string>
 ): {
   input: SpeechMetadataContentItem[];
+  userInput: TtsUserInputStep[];
   speechConfig: SpeechConfigEntry[];
+  generationSpeechConfig: TtsGenerationSpeechConfig;
+  isMultiSpeaker: boolean;
 } {
   const voiceBySpeaker = new Map<string, string>();
+  const validTurns = turns.filter((t) => t.text.trim().length > 0);
+  const distinctSpeakers = new Set(
+    validTurns.map((t) => (t.speaker || 'Host').trim().slice(0, 48) || 'Host')
+  );
+  const isMultiSpeaker = distinctSpeakers.size > 1;
   const input: SpeechMetadataContentItem[] = [];
 
-  for (const t of turns) {
+  for (const t of validTurns) {
     const cleanText = t.text.trim();
-    if (!cleanText) continue;
     const speaker = (t.speaker || 'Host').trim().slice(0, 48) || 'Host';
     const voice = allowedVoices.has(t.voice) ? t.voice : 'Kore';
     if (!voiceBySpeaker.has(speaker)) {
@@ -48,8 +66,8 @@ export function buildTtsInteractionsPayload(
       annotations: [
         {
           type: 'speech_metadata',
-          speaker,
-          ...(t.style?.trim() ? { style: t.style.trim().slice(0, 160) } : {}),
+          ...(isMultiSpeaker ? { speaker } : {}),
+          ...(t.style?.trim() ? { style: t.style.trim().slice(0, 140) } : {}),
         },
       ],
     });
@@ -59,7 +77,17 @@ export function buildTtsInteractionsPayload(
     ([speaker, voice]) => ({ speaker, voice })
   );
 
-  return { input, speechConfig };
+  const generationSpeechConfig: TtsGenerationSpeechConfig = isMultiSpeaker
+    ? { speakers: speechConfig }
+    : [{ voice: speechConfig[0]?.voice || 'Kore' }];
+
+  return {
+    input,
+    userInput: [{ type: 'user_input', content: input }],
+    speechConfig,
+    generationSpeechConfig,
+    isMultiSpeaker,
+  };
 }
 
 export interface RawWordInfoAnnotation {

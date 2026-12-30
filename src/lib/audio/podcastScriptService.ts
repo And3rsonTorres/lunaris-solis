@@ -9,7 +9,7 @@ import {
   PodcastTurn,
   WritingEntry,
 } from '@/types/writing';
-import { callGeminiProxy } from '@/lib/ai/geminiClient';
+import { callGeminiProxyDetailed } from '@/lib/ai/geminiClient';
 import {
   ExternalArticleContext,
   ExtractedBookContext,
@@ -27,6 +27,8 @@ export interface PodcastGenerationInput {
   bookContexts?: ExtractedBookContext[];
   /** Optional SSRF-safe fetched external web articles/essays/reviews */
   externalArticles?: ExternalArticleContext[];
+  /** User-selected focus keywords from the book title, DB prose, or custom input */
+  focusKeywords?: string[];
   /** Opt-in live Google Search grounding (requires BYOK Gemini key; ignored on spoiler-free previously-on) */
   enableWebSearch?: boolean;
   /** Explicitly selected highlights (already user-chosen or spoiler-filtered) */
@@ -39,6 +41,8 @@ export interface PodcastGenerationInput {
   hostBName?: string;
   /** Optional BYOK Gemini API key (never falls back to a server key) */
   apiKey?: string;
+  /** Optional live progress callback for multi-act script synthesis */
+  onProgress?: (message: string) => void;
 }
 
 export const FORMAT_META: Record<
@@ -226,9 +230,10 @@ function cleanText(raw: string, maxLen = 900): string {
 function extractSentences(text: string, maxCount = 6): string[] {
   return text
     .replace(/\r\n?/g, '\n')
+    .replace(/\[(?:Chapter|Page)[^\]]*\]/gi, '\n')
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.replace(/^[-*#>\s]+/, '').trim())
-    .filter((s) => s.length >= 24 && s.length <= 280)
+    .filter((s) => s.length >= 36 && s.length <= 240 && /^[A-Z"']/.test(s) && /[.!?]["']?$/.test(s))
     .slice(0, maxCount);
 }
 
@@ -375,6 +380,14 @@ export async function generatePodcastEpisode(
     groundingParts.push(`${effectiveHighlights.length} highlight${effectiveHighlights.length === 1 ? '' : 's'}`);
   }
 
+  const focusKeywords = (input.focusKeywords || [])
+    .map((k) => k.trim())
+    .filter((k) => k.length >= 2)
+    .slice(0, 8);
+  if (focusKeywords.length > 0) {
+    groundingParts.push(`Keywords: ${focusKeywords.slice(0, 4).join(', ')}`);
+  }
+
   const externalArticles = (input.externalArticles || []).slice(0, 3);
   if (externalArticles.length > 0) {
     contextBlocks.push(
@@ -401,35 +414,44 @@ export async function generatePodcastEpisode(
       ? `\nCRITICAL SPOILER RULE (${spoilerCapLabel || 'Spoiler-Free'}): NEVER reveal plot twists, endings, or ideas beyond the extracted chapters/pages below. Stay strictly within what the reader has already reached.\n`
       : '';
 
+  const keywordRule =
+    focusKeywords.length > 0
+      ? `\nLISTENER-CHOSEN FOCUS KEYWORDS: ${focusKeywords.map((k) => `"${k}"`).join(', ')}. Weave these exact themes/topics actively into the hosts' analysis, questions, and examples${useWebSearch ? ' — and use Google Search to pull real context connecting the book to these keywords' : ''}.\n`
+      : '';
+
   const externalRule =
     externalArticles.length > 0 || useWebSearch
-      ? `\nEXTERNAL CONTEXT & RESEARCH RULE: Synthesize the user's books/notes alongside ${externalArticles.length > 0 ? 'the provided external articles' : 'authoritative public context from live web search'}—draw sharp comparisons, historical/author context, or real-world counter-examples so it feels like a deeply researched podcast.\n`
+      ? `\nEXTERNAL CONTEXT & RESEARCH RULE: Synthesize the user's books/notes alongside ${externalArticles.length > 0 ? 'the provided external articles' : 'authoritative public context from live web search'}—draw sharp comparisons, historical/author context, critical reception, or real-world counter-examples so it feels like a deeply researched podcast.\n`
       : '';
 
   const speakerRule = isTwoHost
     ? `STRICT TWO-HOST DIALOGUE RULES:
 - Use EXACT speaker keys "hostA" (${hostAName}) and "hostB" (${hostBName}), alternating naturally so BOTH hosts speak ~45–55% of the turns.
 - ${hostAName} (hostA) is the insightful synthesizer who frames concrete arguments, scenes, and patterns from the source text.
-- ${hostBName} (hostB) is the sharp, curious co-host who reacts genuinely, pushes back with "Wait, why does that matter?" or counter-examples, and weaves in the reader's highlights/notes.
-- Every turn MUST be 3–5 rich spoken sentences (45–80 words). NEVER read quotes verbatim like a textbook or robot — unpack the meaning, tension, and real-world stakes.`
+- ${hostBName} (hostB) is the sharp, curious co-host who reacts genuinely, challenges claims with "Wait, why does that actually matter?" or real-world counter-examples, and weaves in highlights/research.
+- Every turn MUST be 3–6 natural spoken sentences (55–95 words). NEVER read quotes verbatim like a textbook or robot — unpack the meaning, tension, and stakes.`
     : `STRICT SOLO NARRATOR RULES:
-- Use ONLY speaker key "hostA" (${hostAName}), broken into ${turnTarget.min}–${turnTarget.max} rich spoken segments of 4–6 sentences (55–85 words each).
+- Use ONLY speaker key "hostA" (${hostAName}), broken into rich spoken segments of 4–6 sentences (65–95 words each).
 - Synthesize meaning, hidden connections, and real-world stakes — NEVER just read the source text out loud.`;
 
   const systemInstruction =
-    'You are an executive podcast producer and literary critic creating NPR/NotebookLM-caliber audio discussions. You NEVER summarize generically or read source text verbatim. You cite concrete ideas, tensions, metaphors, and specific moments from the provided text, and strictly obey target word counts and JSON schemas.';
+    'You are an executive podcast producer and literary critic creating NPR/NotebookLM-caliber audio discussions. You write fluid, genuinely insightful, coherent dialogue grounded in specific ideas, chapters, and research from the provided material. You NEVER output robotic read-aloud stubs, NEVER use markdown asterisks or stage directions like [laughs], and ALWAYS obey target turn counts, word counts, and strict JSON schemas.';
+
+  const fullContextStr =
+    contextBlocks.join('\n\n') ||
+    'A reflective journal entry exploring clarity, attention, and deliberate craft.';
 
   const basePrompt = `Create a substantive podcast episode in the "${meta.label}" style.
 
 HARD LENGTH & QUALITY REQUIREMENTS:
 - Total turns: ${turnTarget.min}–${turnTarget.max} turns.
-- Total spoken word count across all turns: AT LEAST ${turnTarget.minWords} words (${turnTarget.label} at a relaxed conversational pace). Short 100-word stubs are UNACCEPTABLE.
+- Total spoken word count across all turns: AT LEAST ${turnTarget.minWords} words (${turnTarget.label} at a relaxed conversational pace).
 - No markdown asterisks, no stage directions like "[laughs]" or "(pause)", no robotic "Let's read quote number 1".
-${spoilerRule}${externalRule}
+${spoilerRule}${keywordRule}${externalRule}
 ${speakerRule}
 
 Source Material (ground EVERY insight and turn in concrete details from this text):
-${contextBlocks.join('\n\n') || 'A reflective journal entry exploring clarity, attention, and deliberate craft.'}
+${fullContextStr}
 
 Return STRICT JSON with this exact shape:
 {
@@ -439,8 +461,8 @@ Return STRICT JSON with this exact shape:
   "blindSpots": ["2–3 sharp blind spots, counter-arguments, or unexplored tensions"],
   "followUpPrompts": ["2–3 thought-provoking follow-up reflection prompts tied to specific ideas in the text"],
   "turns": [
-    { "speaker": "hostA", "text": "Substantive spoken dialogue turn (45-80 words)..." },
-    { "speaker": "hostB", "text": "Substantive co-host response challenging or deepening the point (45-80 words)..." }
+    { "speaker": "hostA", "text": "Substantive spoken dialogue turn (55-95 words)..." },
+    { "speaker": "hostB", "text": "Substantive co-host response challenging or deepening the point (55-95 words)..." }
   ]
 }`;
 
@@ -464,11 +486,7 @@ Return STRICT JSON with this exact shape:
     return merged.length > 0 ? merged : undefined;
   };
 
-  const parseEpisodeJson = (
-    rawText: string,
-    engineUsed: 'ai-gemini' | 'ai-local',
-    webSources?: Array<{ title: string; url: string }>
-  ): PodcastEpisode | null => {
+  const extractJsonObject = (rawText: string): Record<string, unknown> | null => {
     try {
       const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
       let parsed: unknown;
@@ -479,146 +497,289 @@ Return STRICT JSON with this exact shape:
         if (!match) return null;
         parsed = JSON.parse(match[0]);
       }
-      if (!parsed || typeof parsed !== 'object') return null;
-      const obj = parsed as Record<string, unknown>;
-      const rawTurns = Array.isArray(obj.turns) ? obj.turns : [];
-      const now = Date.now();
-      const parsedTurns: PodcastTurn[] = rawTurns
-        .slice(0, 28)
-        .map((t, idx): PodcastTurn | null => {
-          if (!t || typeof t !== 'object') return null;
-          const rec = t as Record<string, unknown>;
-          const text = cleanText(String(rec.text || ''), 900);
-          if (!text) return null;
-          const speaker = resolveSpeakerRole(rec.speaker, isTwoHost, hostBName);
-          return {
-            id: `turn-${now}-${idx}`,
-            speaker,
-            speakerName: speaker === 'hostB' ? hostBName : hostAName,
-            text,
-          };
-        })
-        .filter((x): x is PodcastTurn => x !== null);
-
-      const turns = enforceTwoHostBalance(parsedTurns, isTwoHost, hostAName, hostBName);
-      if (turns.length < 2) return null;
-
-      const toList = (val: unknown, fallback: string[]): string[] => {
-        if (!Array.isArray(val)) return fallback;
-        const list = val.map((v) => cleanText(String(v || ''), 280)).filter(Boolean);
-        return list.length > 0 ? list.slice(0, 5) : fallback;
-      };
-
-      const sourceIds = [
-        ...drafts.map((d) => d.id),
-        ...books.map((b) => b.id),
-      ];
-      const sourceTitles = [
-        ...drafts.map((d) => d.title || 'Untitled Draft'),
-        ...books.map((b) => b.title),
-      ];
-
-      const externalSources = mergeExternalSources(webSources);
-
-      const showNotes: PodcastShowNotes = {
-        coreThesis: cleanText(String(obj.coreThesis || ''), 300) || turns[0].text,
-        keyInsights: toList(obj.keyInsights, [turns[0].text]),
-        blindSpots: toList(obj.blindSpots, [
-          'What assumption in this reflection deserves a second look?',
-        ]),
-        followUpPrompts: toList(obj.followUpPrompts, [
-          `Expand on the core tension raised in "${sourceTitles[0] || 'this episode'}".`,
-        ]),
-        ...(spoilerCapLabel ? { spoilerCapLabel } : {}),
-        ...(groundingLabel ? { groundingLabel } : {}),
-        ...(externalSources ? { externalSources } : {}),
-      };
-
-      return {
-        id: `pod-${input.appOrigin}-${now}`,
-        appOrigin: input.appOrigin,
-        title:
-          cleanText(String(obj.title || ''), 90) ||
-          `${meta.shortLabel}: ${sourceTitles[0] || 'Personal Reflection'}`,
-        format: input.format,
-        length: input.length,
-        sourceIds,
-        sourceTitles,
-        linkedHighlightIds: effectiveHighlights.map((h) => h.id),
-        hostAVoice,
-        hostBVoice,
-        hostAName,
-        hostBName,
-        turns,
-        showNotes,
-        engineUsed,
-        createdAt: now,
-        updatedAt: now,
-      };
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
     } catch {
       return null;
     }
   };
 
-  // 1. BYOK Cloud Gemini 4 Hydrogen (with strict quality gate + 1-shot expansion retry)
+  const parseRawTurns = (rawTurns: unknown, idPrefix: string, maxCount = 32): PodcastTurn[] => {
+    if (!Array.isArray(rawTurns)) return [];
+    return rawTurns
+      .slice(0, maxCount)
+      .map((t, idx): PodcastTurn | null => {
+        if (!t || typeof t !== 'object') return null;
+        const rec = t as Record<string, unknown>;
+        const text = cleanText(String(rec.text || ''), 1200);
+        if (!text) return null;
+        const speaker = resolveSpeakerRole(rec.speaker, isTwoHost, hostBName);
+        return {
+          id: `${idPrefix}-${idx}`,
+          speaker,
+          speakerName: speaker === 'hostB' ? hostBName : hostAName,
+          text,
+        };
+      })
+      .filter((x): x is PodcastTurn => x !== null);
+  };
+
+  const parseEpisodeJson = (
+    rawText: string,
+    engineUsed: 'ai-gemini' | 'ai-local',
+    webSources?: Array<{ title: string; url: string }>
+  ): PodcastEpisode | null => {
+    const obj = extractJsonObject(rawText);
+    if (!obj) return null;
+    const now = Date.now();
+    const parsedTurns = parseRawTurns(obj.turns, `turn-${now}`, 32);
+    const turns = enforceTwoHostBalance(parsedTurns, isTwoHost, hostAName, hostBName);
+    if (turns.length < 2) return null;
+
+    const toList = (val: unknown, fallback: string[]): string[] => {
+      if (!Array.isArray(val)) return fallback;
+      const list = val.map((v) => cleanText(String(v || ''), 280)).filter(Boolean);
+      return list.length > 0 ? list.slice(0, 5) : fallback;
+    };
+
+    const sourceIds = [
+      ...drafts.map((d) => d.id),
+      ...books.map((b) => b.id),
+    ];
+    const sourceTitles = [
+      ...drafts.map((d) => d.title || 'Untitled Draft'),
+      ...books.map((b) => b.title),
+    ];
+
+    const externalSources = mergeExternalSources(webSources);
+
+    const showNotes: PodcastShowNotes = {
+      coreThesis: cleanText(String(obj.coreThesis || ''), 300) || turns[0].text,
+      keyInsights: toList(obj.keyInsights, [turns[0].text]),
+      blindSpots: toList(obj.blindSpots, [
+        'What assumption in this reflection deserves a second look?',
+      ]),
+      followUpPrompts: toList(obj.followUpPrompts, [
+        `Expand on the core tension raised in "${sourceTitles[0] || 'this episode'}".`,
+      ]),
+      ...(spoilerCapLabel ? { spoilerCapLabel } : {}),
+      ...(groundingLabel ? { groundingLabel } : {}),
+      ...(externalSources ? { externalSources } : {}),
+    };
+
+    return {
+      id: `pod-${input.appOrigin}-${now}`,
+      appOrigin: input.appOrigin,
+      title:
+        cleanText(String(obj.title || ''), 90) ||
+        `${meta.shortLabel}: ${sourceTitles[0] || 'Personal Reflection'}`,
+      format: input.format,
+      length: input.length,
+      sourceIds,
+      sourceTitles,
+      linkedHighlightIds: effectiveHighlights.map((h) => h.id),
+      hostAVoice,
+      hostBVoice,
+      hostAName,
+      hostBName,
+      turns,
+      showNotes,
+      engineUsed,
+      createdAt: now,
+      updatedAt: now,
+    };
+  };
+
+  // 1. BYOK Cloud Gemini (Multi-Act Coherent Podcast Engine: 1 Act for short, 2 Acts for standard, 3 Acts for deep)
   const cleanKey = input.apiKey?.trim();
   if (cleanKey) {
-    try {
-      const res = await callGeminiProxy({
-        prompt: basePrompt,
+    const actCount = input.length === 'deep' ? 3 : input.length === 'standard' ? 2 : 1;
+    const act1Turns = input.length === 'short' ? '8–10' : '7–8';
+    const act1MinWords = input.length === 'short' ? 400 : 480;
+    const collectedWebSources: Array<{ title: string; url: string }> = [];
+
+    input.onProgress?.(
+      actCount > 1
+        ? `Act 1 of ${actCount}: Framing thesis, key insights & opening conversation…`
+        : 'Synthesizing insightful podcast script via Gemini…'
+    );
+
+    const act1Prompt =
+      actCount === 1
+        ? basePrompt
+        : `You are writing ACT 1 of a ${actCount}-act "${meta.label}" podcast episode (${turnTarget.label} total).
+
+ACT 1 MISSION (OPENING & CORE THESIS — DO NOT WRAP UP OR SAY GOODBYE YET!):
+- Write ${act1Turns} rich, natural dialogue turns totaling AT LEAST ${act1MinWords} spoken words (each turn 60–95 words).
+- Open with a vivid hook that names the concrete central puzzle or thesis of the source material, establish the stakes, and dig into the first 1–2 major ideas from the text.
+- End Act 1 on an intriguing bridge question that hands off smoothly into Act 2 (NO goodbye, NO "thanks for listening").
+- No markdown asterisks, no stage directions like "[laughs]" or "(pause)", no robotic read-aloud.
+${spoilerRule}${keywordRule}${externalRule}
+${speakerRule}
+
+Source Material (ground EVERY insight and turn in concrete details from this text):
+${fullContextStr.slice(0, 18_000)}
+
+Return STRICT JSON with this exact shape:
+{
+  "title": "Short vivid episode title (4-9 words)",
+  "coreThesis": "One crisp, non-generic sentence distilling the central insight or tension.",
+  "keyInsights": ["4 concrete, text-grounded insights covering the full episode arc"],
+  "blindSpots": ["2–3 sharp blind spots, counter-arguments, or unexplored tensions"],
+  "followUpPrompts": ["2–3 thought-provoking follow-up prompts tied to specific ideas in the text"],
+  "turns": [
+    { "speaker": "hostA", "text": "Opening hook turn (60-95 words)..." },
+    { "speaker": "hostB", "text": "Engaged co-host response (60-95 words)..." }
+  ]
+}`;
+
+    const act1Res = await callGeminiProxyDetailed({
+      prompt: act1Prompt,
+      systemInstruction,
+      thinkingLevel: 'low',
+      maxOutputTokens: 16_384,
+      responseMimeType: 'application/json',
+      enableWebSearch: useWebSearch,
+      userApiKey: cleanKey,
+    });
+
+    if (!act1Res.ok || !act1Res.data?.text) {
+      throw new Error(
+        act1Res.error ||
+          'Gemini failed to generate the podcast script. Check your Gemini API key and permissions in Settings.'
+      );
+    }
+
+    if (act1Res.data.webSources) {
+      collectedWebSources.push(...act1Res.data.webSources);
+    }
+
+    const ep = parseEpisodeJson(act1Res.data.text, 'ai-gemini', collectedWebSources);
+    if (!ep) {
+      throw new Error(
+        'Gemini returned an unreadable script format instead of structured dialogue JSON. Please click Generate again.'
+      );
+    }
+
+    // Multi-act seamless continuation for Standard (~5-6 min) and Deep (~10 min)
+    for (let actIdx = 2; actIdx <= actCount; actIdx++) {
+      const isFinalAct = actIdx === actCount;
+      const actLabel = isFinalAct
+        ? 'Blind Spots, Highlights & Closing Synthesis'
+        : 'Deep Dive into Chapters, Keywords & Research';
+      input.onProgress?.(`Act ${actIdx} of ${actCount}: ${actLabel}…`);
+
+      const lastTurns = ep.turns.slice(-3);
+      const lastSpeaker = ep.turns[ep.turns.length - 1]?.speaker || 'hostB';
+      const nextStarter = isTwoHost ? (lastSpeaker === 'hostA' ? 'hostB' : 'hostA') : 'hostA';
+      const nextStarterName = nextStarter === 'hostB' ? hostBName : hostAName;
+      const wordsSoFar = countEpisodeWords(ep.turns);
+      const remainingActs = actCount - actIdx + 1;
+      const wordsNeededThisAct = Math.max(
+        460,
+        Math.ceil((turnTarget.minWords - wordsSoFar) / remainingActs)
+      );
+
+      const continuationPrompt = `You are writing ACT ${actIdx} of ${actCount} (${actLabel}) for the ongoing podcast episode "${ep.title}".
+
+EPISODE ARC ESTABLISHED SO FAR:
+- Core Thesis: ${ep.showNotes.coreThesis}
+- Key Insights to weave in: ${ep.showNotes.keyInsights.join(' | ')}
+- Blind Spots to probe: ${ep.showNotes.blindSpots.join(' | ')}
+- Spoken words written so far: ${wordsSoFar} words (target total: ${turnTarget.minWords}+ words).
+
+EXACT LAST 3 TURNS (CONTINUE DIRECTLY FROM THIS MOMENT — DO NOT RE-INTRODUCE THE SHOW OR SAY "WELCOME BACK"!):
+${lastTurns.map((t) => `${t.speakerName} (${t.speaker}): ${t.text}`).join('\n')}
+
+ACT ${actIdx} REQUIREMENTS:
+- Start immediately with "${nextStarter}" (${nextStarterName}) reacting naturally to the last line above.
+- Write 7–8 substantive spoken turns totaling AT LEAST ${wordsNeededThisAct} words (each turn 60–95 words).
+${isFinalAct
+  ? '- Probe the sharpest blind spots and counter-arguments, connect the reader\'s highlights/notes, and land a memorable, unhurried closing takeaway.'
+  : '- Go deep into concrete chapters, metaphors, listener keywords, and external research — debate real nuances and end on a bridge into the final act (DO NOT say goodbye yet!).'}
+- No markdown asterisks, no stage directions like "[laughs]".
+${spoilerRule}${keywordRule}${externalRule}
+${speakerRule}
+
+Reference Source Material:
+${fullContextStr.slice(0, 14_000)}
+
+Return STRICT JSON with ONLY this shape:
+{
+  "turns": [
+    { "speaker": "${nextStarter}", "text": "Seamless continuation turn (60-95 words)..." }
+  ]
+}`;
+
+      const actRes = await callGeminiProxyDetailed({
+        prompt: continuationPrompt,
         systemInstruction,
-        thinkingLevel: 'medium',
+        thinkingLevel: 'low',
         maxOutputTokens: 16_384,
         responseMimeType: 'application/json',
-        enableWebSearch: useWebSearch,
         userApiKey: cleanKey,
       });
-      if (res?.text) {
-        const ep = parseEpisodeJson(res.text, 'ai-gemini', res.webSources);
-        if (ep) {
-          const quality = validatePodcastScriptQuality(ep.turns, {
-            twoHost: isTwoHost,
-            minWords: turnTarget.minWords,
-            minTurns: turnTarget.min,
-          });
-          if (quality.ok) return ep;
 
-          // Automatic 1-shot expansion/repair pass if first draft was too short or thin
-          try {
-            const repairPrompt = `Your previous podcast JSON draft failed quality checks: ${quality.issues.join('; ')}.
-Expand and deepen it so it has ${turnTarget.min}–${turnTarget.max} rich turns and AT LEAST ${turnTarget.minWords} total spoken words${isTwoHost ? `, alternating evenly between "hostA" (${hostAName}) and "hostB" (${hostBName})` : ''}. Do NOT summarize superficially — unpack concrete concepts, examples, and tensions from the source material.
-
-Original Source Material:
-${contextBlocks.join('\n\n').slice(0, 12_000)}
-
-Previous Draft to Deepen:
-${JSON.stringify({ title: ep.title, coreThesis: ep.showNotes.coreThesis, turns: ep.turns })}
-
-Return STRICT JSON with the exact same schema ("title", "coreThesis", "keyInsights", "blindSpots", "followUpPrompts", "turns").`;
-
-            const retryRes = await callGeminiProxy({
-              prompt: repairPrompt,
-              systemInstruction,
-              thinkingLevel: 'medium',
-              maxOutputTokens: 16_384,
-              responseMimeType: 'application/json',
-              userApiKey: cleanKey,
-            });
-            if (retryRes?.text) {
-              const repaired = parseEpisodeJson(retryRes.text, 'ai-gemini', res.webSources);
-              if (repaired && countEpisodeWords(repaired.turns) >= quality.wordCount) {
-                return repaired;
-              }
-            }
-          } catch {
-            // Keep first valid Gemini episode if retry fails
-          }
-          return ep;
+      if (actRes.ok && actRes.data?.text) {
+        const obj = extractJsonObject(actRes.data.text);
+        const addedTurns = parseRawTurns(obj?.turns, `turn-${ep.createdAt}-a${actIdx}`, 14);
+        if (addedTurns.length >= 2) {
+          ep.turns = enforceTwoHostBalance(
+            [...ep.turns, ...addedTurns],
+            isTwoHost,
+            hostAName,
+            hostBName
+          );
         }
       }
-    } catch (err) {
-      console.warn('BYOK Gemini podcast synthesis fell back to local engine:', err);
     }
+
+    // Final depth check: if still short of target word floor, run one focused expansion act
+    const finalQuality = validatePodcastScriptQuality(ep.turns, {
+      twoHost: isTwoHost,
+      minWords: turnTarget.minWords,
+      minTurns: turnTarget.min,
+    });
+    if (!finalQuality.ok && finalQuality.wordCount < Math.floor(turnTarget.minWords * 0.85)) {
+      input.onProgress?.(
+        `Deepening episode (${finalQuality.wordCount} → ${turnTarget.minWords}+ words)…`
+      );
+      const lastSpeaker = ep.turns[ep.turns.length - 1]?.speaker || 'hostB';
+      const nextStarter = isTwoHost ? (lastSpeaker === 'hostA' ? 'hostB' : 'hostA') : 'hostA';
+      const missingWords = Math.max(360, turnTarget.minWords - finalQuality.wordCount);
+      const extraPrompt = `Continue the podcast "${ep.title}" with 6–8 additional deep, concrete spoken turns (AT LEAST ${missingWords} more words total) starting with "${nextStarter}" (${nextStarter === 'hostB' ? hostBName : hostAName}). Do NOT repeat earlier points or re-introduce the show — explore a fresh counter-example, specific chapter nuance, or practical takeaway, then wrap up cleanly.
+
+Last 3 turns:
+${ep.turns.slice(-3).map((t) => `${t.speakerName} (${t.speaker}): ${t.text}`).join('\n')}
+
+Return STRICT JSON: { "turns": [ { "speaker": "${nextStarter}", "text": "..." } ] }`;
+
+      const extraRes = await callGeminiProxyDetailed({
+        prompt: extraPrompt,
+        systemInstruction,
+        thinkingLevel: 'low',
+        maxOutputTokens: 16_384,
+        responseMimeType: 'application/json',
+        userApiKey: cleanKey,
+      });
+      if (extraRes.ok && extraRes.data?.text) {
+        const obj = extractJsonObject(extraRes.data.text);
+        const added = parseRawTurns(obj?.turns, `turn-${ep.createdAt}-ext`, 10);
+        if (added.length >= 2) {
+          ep.turns = enforceTwoHostBalance(
+            [...ep.turns, ...added],
+            isTwoHost,
+            hostAName,
+            hostBName
+          );
+        }
+      }
+    }
+
+    const mergedSources = mergeExternalSources(collectedWebSources);
+    if (mergedSources) {
+      ep.showNotes.externalSources = mergedSources;
+    }
+    return ep;
   }
 
   // 2. Chrome On-Device Built-in AI (window.LanguageModel / window.ai.languageModel)
