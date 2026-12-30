@@ -150,7 +150,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   const [bookScope, setBookScope] = useState<BookContextScope>('up-to-progress');
   const [hostAVoice, setHostAVoice] = useState<string>(isSolis ? 'Kore' : 'Zephyr');
   const [hostBVoice, setHostBVoice] = useState<string>('Puck');
-  const [autoRenderAudio, setAutoRenderAudio] = useState<boolean>(() => Boolean(geminiApiKey?.trim()));
+  const [autoRenderAudio, setAutoRenderAudio] = useState<boolean>(false);
 
   // Compact user-selectable sources (never auto-dump everything!)
   const [activeSeedDraft, setActiveSeedDraft] = useState<{ id: string; title: string; content: string } | null>(null);
@@ -1493,7 +1493,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                     checked={enableWebSearch && format !== 'previously-on'}
                     onChange={(e) => setEnableWebSearch(e.target.checked)}
                   />
-                  <span className="text-[var(--text-muted)]">Live Google Search (Gemini)</span>
+                  <span className="text-[var(--text-muted)]">Live Google Search (Paid Gemini)</span>
                 </label>
               </div>
             </div>

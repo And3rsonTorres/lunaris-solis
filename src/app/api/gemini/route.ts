@@ -12,8 +12,9 @@ export const maxDuration = 60;
 
 const MODEL_CANDIDATES = [
   'gemini-3.8-flash',
-  'gemini-4-hydrogen',
+  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
 ] as const;
 
 type ThinkingLevel = 'low' | 'medium' | 'high';
@@ -216,53 +217,89 @@ export async function POST(request: NextRequest) {
     // Standard Interactions API call (no deprecated temperature/top_p/top_k; store: false for Pure BYOK privacy)
     let lastStatus = 502;
     let lastErrorDetail = '';
-    for (const model of MODEL_CANDIDATES) {
-      try {
-        const interaction = await ai.interactions.create({
-          model,
-          input: wantsJson
-            ? `${prompt}\n\nRespond with valid JSON only (no markdown fences, no commentary outside JSON).`
-            : prompt,
-          ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
-          ...(enableWebSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
-          generation_config: {
-            thinking_level: thinkingLevel,
-            max_output_tokens: 32_768,
-          },
-          store: false,
-        });
+    let searchFallbackTriggered = false;
 
-        const text = (interaction.output_text || '').trim();
-        if (text) {
-          const rawInteraction = interaction as unknown as {
-            steps?: unknown;
-            outputs?: unknown;
-            response?: { steps?: unknown; outputs?: unknown };
-          };
-          const webSources = enableWebSearch
-            ? extractWebSources([
-                ...(Array.isArray(rawInteraction.steps) ? rawInteraction.steps : []),
-                ...(Array.isArray(rawInteraction.outputs) ? rawInteraction.outputs : []),
-                ...(Array.isArray(rawInteraction.response?.steps) ? rawInteraction.response.steps : []),
-                ...(Array.isArray(rawInteraction.response?.outputs) ? rawInteraction.response.outputs : []),
-              ])
-            : [];
+    const runInteraction = async (model: string, withSearch: boolean) => {
+      const interaction = await ai.interactions.create({
+        model,
+        input: wantsJson
+          ? `${prompt}\n\nRespond with valid JSON only (no markdown fences, no commentary outside JSON).`
+          : prompt,
+        ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+        ...(withSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+        generation_config: {
+          thinking_level: thinkingLevel,
+          max_output_tokens: 32_768,
+        },
+        store: false,
+      });
+
+      const text = (interaction.output_text || '').trim();
+      if (!text) return null;
+
+      const rawInteraction = interaction as unknown as {
+        steps?: unknown;
+        outputs?: unknown;
+        response?: { steps?: unknown; outputs?: unknown };
+      };
+      const webSources = withSearch
+        ? extractWebSources([
+            ...(Array.isArray(rawInteraction.steps) ? rawInteraction.steps : []),
+            ...(Array.isArray(rawInteraction.outputs) ? rawInteraction.outputs : []),
+            ...(Array.isArray(rawInteraction.response?.steps) ? rawInteraction.response.steps : []),
+            ...(Array.isArray(rawInteraction.response?.outputs) ? rawInteraction.response.outputs : []),
+          ])
+        : [];
+      return { text, webSources };
+    };
+
+    for (const model of MODEL_CANDIDATES) {
+      const tryWithSearch = enableWebSearch && !searchFallbackTriggered;
+      try {
+        const result = await runInteraction(model, tryWithSearch);
+        if (result) {
           return applyApiSecurityHeaders(
             NextResponse.json({
-              text,
+              text: result.text,
               model,
               gateway: 'ai-studio',
               engineUsed: 'gemini',
-              ...(webSources.length > 0 ? { webSources } : {}),
+              ...(result.webSources.length > 0 ? { webSources: result.webSources } : {}),
+              ...(searchFallbackTriggered ? { webSearchSkipped: true } : {}),
             })
           );
         }
       } catch (err) {
         lastStatus = extractHttpStatus(err);
         lastErrorDetail = sanitizeUpstreamError(err);
-        // Only abort fallback chain on 401 (bad API key) or 429 (quota);
-        // Continue trying fallback models on 403/404/5xx (e.g. tier-gated Gemini 4 models)
-        if (lastStatus === 401 || lastStatus === 429) {
+
+        // Google AI Studio Free Tier returns 429 RESOURCE_EXHAUSTED (or 403) when google_search
+        // grounding is enabled on Gemini 3+ models — automatically retry the same model WITHOUT
+        // google_search so the request still succeeds cleanly.
+        if (tryWithSearch && (lastStatus === 429 || lastStatus === 403 || lastStatus === 400)) {
+          searchFallbackTriggered = true;
+          try {
+            const retryNoSearch = await runInteraction(model, false);
+            if (retryNoSearch) {
+              return applyApiSecurityHeaders(
+                NextResponse.json({
+                  text: retryNoSearch.text,
+                  model,
+                  gateway: 'ai-studio',
+                  engineUsed: 'gemini',
+                  webSearchSkipped: true,
+                })
+              );
+            }
+          } catch (retryErr) {
+            lastStatus = extractHttpStatus(retryErr);
+            lastErrorDetail = sanitizeUpstreamError(retryErr);
+          }
+        }
+
+        // Only short-circuit immediately on 401 (invalid API key).
+        // On 429 (per-model quota), 403 (tier-gated model), 404, 5xx: try next model's separate quota bucket!
+        if (lastStatus === 401) {
           break;
         }
       }
@@ -279,9 +316,9 @@ export async function POST(request: NextRequest) {
             clientStatus === 401
               ? 'Your Gemini API key was rejected upstream (401). Verify the key in Settings.'
               : clientStatus === 403
-              ? `Gemini API denied access (403). Check your key permissions in Google AI Studio.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`
+              ? `Gemini API denied access (403) across available models. Check your key permissions in Google AI Studio.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`
               : clientStatus === 429
-              ? 'Gemini API quota exceeded for your key (429). Wait a moment and retry.'
+              ? `Gemini API quota/rate limit reached across available models (429). Wait ~60 seconds and retry, or check usage in Google AI Studio.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`
               : clientStatus === 504
               ? 'Gemini took too long to respond (timeout). Please retry.'
               : `Gemini upstream request failed.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`,

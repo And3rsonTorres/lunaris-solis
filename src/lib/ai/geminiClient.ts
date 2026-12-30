@@ -23,6 +23,7 @@ export interface GeminiProxyResponse {
   gateway: 'ai-studio' | 'vertex-express';
   engineUsed: 'gemini';
   webSources?: Array<{ title: string; url: string }>;
+  webSearchSkipped?: boolean;
 }
 
 export async function checkServerGeminiAvailable(): Promise<boolean> {
@@ -83,6 +84,7 @@ export async function callGeminiProxyDetailed(
           ...(Array.isArray(data.webSources) && data.webSources.length > 0
             ? { webSources: data.webSources }
             : {}),
+          ...(data.webSearchSkipped ? { webSearchSkipped: true } : {}),
         },
       };
     }

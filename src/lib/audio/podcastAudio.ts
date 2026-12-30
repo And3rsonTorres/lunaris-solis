@@ -23,7 +23,9 @@ export const PODCAST_VOICES: readonly PodcastVoiceOption[] = [
 const TARGET_SAMPLE_RATE = 24_000;
 const PAUSE_BETWEEN_TURNS_SEC = 0.42;
 const PAUSE_BETWEEN_SCENES_SEC = 0.36;
-const SCENE_TURN_CHUNK_SIZE = 4;
+// 10 turns (~700 words, ~4.5 min) stays well inside Gemini 3.8 Flash TTS's 10.9-min ceiling
+// while reducing a full 10-minute Deep Dive to just 2 TTS API calls (Free-Tier RPM friendly!).
+const SCENE_TURN_CHUNK_SIZE = 10;
 
 const HOST_A_STYLE = 'warm, thoughtful, unhurried podcast host';
 const HOST_B_STYLE = 'curious, expressive, conversational podcast co-host';
@@ -285,9 +287,12 @@ export async function synthesizePodcastWav(
               })
           );
 
-          if (res.status === 401 || res.status === 403) {
+          if (res.status === 401 || res.status === 403 || res.status === 429) {
             const errBody = await res.json().catch(() => ({}));
-            throw new Error((errBody as { error?: string })?.error || `Gemini TTS rejected request (HTTP ${res.status}).`);
+            throw new Error(
+              (errBody as { error?: string })?.error ||
+                `Gemini TTS rejected request (HTTP ${res.status}).`
+            );
           }
 
           if (res.ok) {
@@ -317,13 +322,15 @@ export async function synthesizePodcastWav(
               if (startIdx + chunk.length < episode.turns.length) {
                 segments.push(new Float32Array(scenePauseSamples));
                 cursorSamples += scenePauseSamples;
+                // Polite breather between multi-speaker scenes to stay within Free Tier RPM
+                await new Promise((r) => setTimeout(r, 3_500));
               }
               sceneSucceeded = true;
             }
           }
         } catch (err) {
           if ((err as Error)?.name === 'AbortError') throw err;
-          if (/rejected|401|403/i.test((err as Error)?.message || '')) throw err;
+          if (/rejected|denied|quota|rate|401|403|429/i.test((err as Error)?.message || '')) throw err;
         }
 
         if (!sceneSucceeded) {

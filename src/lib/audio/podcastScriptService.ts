@@ -589,28 +589,43 @@ Return STRICT JSON with this exact shape:
     };
   };
 
-  // 1. BYOK Cloud Gemini (Multi-Act Coherent Podcast Engine: 1 Act for short, 2 Acts for standard, 3 Acts for deep)
+  // 1. BYOK Cloud Gemini (Quota-Smart Multi-Act Engine: 1 call for short/standard, 2 acts for deep)
   const cleanKey = input.apiKey?.trim();
   if (cleanKey) {
-    const actCount = input.length === 'deep' ? 3 : input.length === 'standard' ? 2 : 1;
-    const act1Turns = input.length === 'short' ? '8–10' : '7–8';
-    const act1MinWords = input.length === 'short' ? 400 : 480;
+    const actCount = input.length === 'deep' ? 2 : 1;
+    const act1Turns =
+      input.length === 'deep' ? '10–12' : input.length === 'standard' ? '12–16' : '8–10';
+    const act1MinWords =
+      input.length === 'deep' ? 720 : input.length === 'standard' ? 740 : 400;
     const collectedWebSources: Array<{ title: string; url: string }> = [];
+
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const callActWithRateRetry = async (
+      req: Parameters<typeof callGeminiProxyDetailed>[0],
+      label: string
+    ) => {
+      const first = await callGeminiProxyDetailed(req);
+      if (first.ok || first.status !== 429) return first;
+      input.onProgress?.(`${label}: Gemini rate limit (429) — waiting 12s and retrying…`);
+      await waitMs(12_000);
+      return callGeminiProxyDetailed(req);
+    };
 
     input.onProgress?.(
       actCount > 1
-        ? `Act 1 of ${actCount}: Framing thesis, key insights & opening conversation…`
+        ? `Act 1 of ${actCount}: Framing thesis, key insights & opening deep dive…`
         : 'Synthesizing insightful podcast script via Gemini…'
     );
 
     const act1Prompt =
       actCount === 1
         ? basePrompt
-        : `You are writing ACT 1 of a ${actCount}-act "${meta.label}" podcast episode (${turnTarget.label} total).
+        : `You are writing ACT 1 of a 2-act "${meta.label}" deep-dive podcast episode (${turnTarget.label} total).
 
-ACT 1 MISSION (OPENING & CORE THESIS — DO NOT WRAP UP OR SAY GOODBYE YET!):
-- Write ${act1Turns} rich, natural dialogue turns totaling AT LEAST ${act1MinWords} spoken words (each turn 60–95 words).
-- Open with a vivid hook that names the concrete central puzzle or thesis of the source material, establish the stakes, and dig into the first 1–2 major ideas from the text.
+ACT 1 MISSION (OPENING, THESIS & FIRST HALF OF DEEP DIVE — DO NOT WRAP UP OR SAY GOODBYE YET!):
+- Write ${act1Turns} rich, natural dialogue turns totaling AT LEAST ${act1MinWords} spoken words (each turn 65–100 words).
+- Open with a vivid hook that names the concrete central puzzle or thesis of the source material, unpack specific chapters/passages, and connect the listener's chosen keywords and external context.
 - End Act 1 on an intriguing bridge question that hands off smoothly into Act 2 (NO goodbye, NO "thanks for listening").
 - No markdown asterisks, no stage directions like "[laughs]" or "(pause)", no robotic read-aloud.
 ${spoilerRule}${keywordRule}${externalRule}
@@ -627,25 +642,34 @@ Return STRICT JSON with this exact shape:
   "blindSpots": ["2–3 sharp blind spots, counter-arguments, or unexplored tensions"],
   "followUpPrompts": ["2–3 thought-provoking follow-up prompts tied to specific ideas in the text"],
   "turns": [
-    { "speaker": "hostA", "text": "Opening hook turn (60-95 words)..." },
-    { "speaker": "hostB", "text": "Engaged co-host response (60-95 words)..." }
+    { "speaker": "hostA", "text": "Opening hook turn (65-100 words)..." },
+    { "speaker": "hostB", "text": "Engaged co-host response (65-100 words)..." }
   ]
 }`;
 
-    const act1Res = await callGeminiProxyDetailed({
-      prompt: act1Prompt,
-      systemInstruction,
-      thinkingLevel: 'low',
-      maxOutputTokens: 16_384,
-      responseMimeType: 'application/json',
-      enableWebSearch: useWebSearch,
-      userApiKey: cleanKey,
-    });
+    const act1Res = await callActWithRateRetry(
+      {
+        prompt: act1Prompt,
+        systemInstruction,
+        thinkingLevel: 'low',
+        maxOutputTokens: 16_384,
+        responseMimeType: 'application/json',
+        enableWebSearch: useWebSearch,
+        userApiKey: cleanKey,
+      },
+      'Act 1'
+    );
 
     if (!act1Res.ok || !act1Res.data?.text) {
       throw new Error(
         act1Res.error ||
           'Gemini failed to generate the podcast script. Check your Gemini API key and permissions in Settings.'
+      );
+    }
+
+    if (act1Res.data.webSearchSkipped) {
+      input.onProgress?.(
+        'Note: Live Google Search requires a paid Gemini tier — grounded in your book text & free auto-research instead.'
       );
     }
 
@@ -660,42 +684,40 @@ Return STRICT JSON with this exact shape:
       );
     }
 
-    // Multi-act seamless continuation for Standard (~5-6 min) and Deep (~10 min)
-    for (let actIdx = 2; actIdx <= actCount; actIdx++) {
-      const isFinalAct = actIdx === actCount;
-      const actLabel = isFinalAct
-        ? 'Blind Spots, Highlights & Closing Synthesis'
-        : 'Deep Dive into Chapters, Keywords & Research';
-      input.onProgress?.(`Act ${actIdx} of ${actCount}: ${actLabel}…`);
+    // Run Act 2 for Deep (~10 min) OR whenever a Standard/Short single-call draft came back noticeably short
+    const wordsAfterAct1 = countEpisodeWords(ep.turns);
+    const needsContinuation =
+      actCount === 2 || wordsAfterAct1 < Math.floor(turnTarget.minWords * 0.78);
+
+    if (needsContinuation) {
+      const targetMoreWords = Math.max(520, turnTarget.minWords - wordsAfterAct1);
+      const turnsWanted = input.length === 'deep' ? '10–12' : '6–8';
+      input.onProgress?.(
+        `Act 2 of 2 (${wordsAfterAct1} words so far — writing ${targetMoreWords}+ more words of blind spots, research & synthesis)…`
+      );
+      // Polite 3.5s breather between calls to stay comfortably inside Free Tier RPM
+      await waitMs(3_500);
 
       const lastTurns = ep.turns.slice(-3);
       const lastSpeaker = ep.turns[ep.turns.length - 1]?.speaker || 'hostB';
       const nextStarter = isTwoHost ? (lastSpeaker === 'hostA' ? 'hostB' : 'hostA') : 'hostA';
       const nextStarterName = nextStarter === 'hostB' ? hostBName : hostAName;
-      const wordsSoFar = countEpisodeWords(ep.turns);
-      const remainingActs = actCount - actIdx + 1;
-      const wordsNeededThisAct = Math.max(
-        460,
-        Math.ceil((turnTarget.minWords - wordsSoFar) / remainingActs)
-      );
 
-      const continuationPrompt = `You are writing ACT ${actIdx} of ${actCount} (${actLabel}) for the ongoing podcast episode "${ep.title}".
+      const continuationPrompt = `You are writing ACT 2 (Final Act) for the ongoing podcast episode "${ep.title}".
 
 EPISODE ARC ESTABLISHED SO FAR:
 - Core Thesis: ${ep.showNotes.coreThesis}
-- Key Insights to weave in: ${ep.showNotes.keyInsights.join(' | ')}
-- Blind Spots to probe: ${ep.showNotes.blindSpots.join(' | ')}
-- Spoken words written so far: ${wordsSoFar} words (target total: ${turnTarget.minWords}+ words).
+- Key Insights: ${ep.showNotes.keyInsights.join(' | ')}
+- Blind Spots to probe deeply: ${ep.showNotes.blindSpots.join(' | ')}
+- Spoken words written so far: ${wordsAfterAct1} words (finish at ${turnTarget.minWords}+ words total).
 
 EXACT LAST 3 TURNS (CONTINUE DIRECTLY FROM THIS MOMENT — DO NOT RE-INTRODUCE THE SHOW OR SAY "WELCOME BACK"!):
 ${lastTurns.map((t) => `${t.speakerName} (${t.speaker}): ${t.text}`).join('\n')}
 
-ACT ${actIdx} REQUIREMENTS:
+ACT 2 REQUIREMENTS:
 - Start immediately with "${nextStarter}" (${nextStarterName}) reacting naturally to the last line above.
-- Write 7–8 substantive spoken turns totaling AT LEAST ${wordsNeededThisAct} words (each turn 60–95 words).
-${isFinalAct
-  ? '- Probe the sharpest blind spots and counter-arguments, connect the reader\'s highlights/notes, and land a memorable, unhurried closing takeaway.'
-  : '- Go deep into concrete chapters, metaphors, listener keywords, and external research — debate real nuances and end on a bridge into the final act (DO NOT say goodbye yet!).'}
+- Write ${turnsWanted} substantive spoken turns totaling AT LEAST ${targetMoreWords} words (each turn 65–100 words).
+- Probe the sharpest blind spots, real-world counter-examples, external research, and reader highlights, then land a memorable, unhurried closing takeaway.
 - No markdown asterisks, no stage directions like "[laughs]".
 ${spoilerRule}${keywordRule}${externalRule}
 ${speakerRule}
@@ -706,22 +728,25 @@ ${fullContextStr.slice(0, 14_000)}
 Return STRICT JSON with ONLY this shape:
 {
   "turns": [
-    { "speaker": "${nextStarter}", "text": "Seamless continuation turn (60-95 words)..." }
+    { "speaker": "${nextStarter}", "text": "Seamless continuation turn (65-100 words)..." }
   ]
 }`;
 
-      const actRes = await callGeminiProxyDetailed({
-        prompt: continuationPrompt,
-        systemInstruction,
-        thinkingLevel: 'low',
-        maxOutputTokens: 16_384,
-        responseMimeType: 'application/json',
-        userApiKey: cleanKey,
-      });
+      const act2Res = await callActWithRateRetry(
+        {
+          prompt: continuationPrompt,
+          systemInstruction,
+          thinkingLevel: 'low',
+          maxOutputTokens: 16_384,
+          responseMimeType: 'application/json',
+          userApiKey: cleanKey,
+        },
+        'Act 2'
+      );
 
-      if (actRes.ok && actRes.data?.text) {
-        const obj = extractJsonObject(actRes.data.text);
-        const addedTurns = parseRawTurns(obj?.turns, `turn-${ep.createdAt}-a${actIdx}`, 14);
+      if (act2Res.ok && act2Res.data?.text) {
+        const obj = extractJsonObject(act2Res.data.text);
+        const addedTurns = parseRawTurns(obj?.turns, `turn-${ep.createdAt}-a2`, 16);
         if (addedTurns.length >= 2) {
           ep.turns = enforceTwoHostBalance(
             [...ep.turns, ...addedTurns],
@@ -731,48 +756,7 @@ Return STRICT JSON with ONLY this shape:
           );
         }
       }
-    }
-
-    // Final depth check: if still short of target word floor, run one focused expansion act
-    const finalQuality = validatePodcastScriptQuality(ep.turns, {
-      twoHost: isTwoHost,
-      minWords: turnTarget.minWords,
-      minTurns: turnTarget.min,
-    });
-    if (!finalQuality.ok && finalQuality.wordCount < Math.floor(turnTarget.minWords * 0.85)) {
-      input.onProgress?.(
-        `Deepening episode (${finalQuality.wordCount} → ${turnTarget.minWords}+ words)…`
-      );
-      const lastSpeaker = ep.turns[ep.turns.length - 1]?.speaker || 'hostB';
-      const nextStarter = isTwoHost ? (lastSpeaker === 'hostA' ? 'hostB' : 'hostA') : 'hostA';
-      const missingWords = Math.max(360, turnTarget.minWords - finalQuality.wordCount);
-      const extraPrompt = `Continue the podcast "${ep.title}" with 6–8 additional deep, concrete spoken turns (AT LEAST ${missingWords} more words total) starting with "${nextStarter}" (${nextStarter === 'hostB' ? hostBName : hostAName}). Do NOT repeat earlier points or re-introduce the show — explore a fresh counter-example, specific chapter nuance, or practical takeaway, then wrap up cleanly.
-
-Last 3 turns:
-${ep.turns.slice(-3).map((t) => `${t.speakerName} (${t.speaker}): ${t.text}`).join('\n')}
-
-Return STRICT JSON: { "turns": [ { "speaker": "${nextStarter}", "text": "..." } ] }`;
-
-      const extraRes = await callGeminiProxyDetailed({
-        prompt: extraPrompt,
-        systemInstruction,
-        thinkingLevel: 'low',
-        maxOutputTokens: 16_384,
-        responseMimeType: 'application/json',
-        userApiKey: cleanKey,
-      });
-      if (extraRes.ok && extraRes.data?.text) {
-        const obj = extractJsonObject(extraRes.data.text);
-        const added = parseRawTurns(obj?.turns, `turn-${ep.createdAt}-ext`, 10);
-        if (added.length >= 2) {
-          ep.turns = enforceTwoHostBalance(
-            [...ep.turns, ...added],
-            isTwoHost,
-            hostAName,
-            hostBName
-          );
-        }
-      }
+      // If Act 2 hit quota even after retry, keep Act 1 cleanly rather than discarding the episode
     }
 
     const mergedSources = mergeExternalSources(collectedWebSources);

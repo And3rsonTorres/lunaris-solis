@@ -224,7 +224,8 @@ export async function POST(request: NextRequest) {
       } catch (err) {
         lastStatus = extractHttpStatus(err);
         lastDetail = sanitizeError(err);
-        if (lastStatus === 401 || lastStatus === 429) {
+        // Only abort immediately on 401 (bad key); on 429/403 try the fallback TTS model's separate quota bucket
+        if (lastStatus === 401) {
           break;
         }
       }
@@ -240,8 +241,10 @@ export async function POST(request: NextRequest) {
           error:
             clientStatus === 401
               ? 'Your Gemini API key was rejected for TTS (401). Verify your key in Settings.'
+              : clientStatus === 403
+              ? `Gemini TTS access denied (403). On Google AI Studio Free Tier, check https://aistudio.google.com/verify-account or billing settings.${lastDetail ? ` (${lastDetail})` : ''}`
               : clientStatus === 429
-              ? 'Gemini TTS quota exceeded (429). Wait a moment and retry.'
+              ? `Gemini TTS rate/daily quota reached across TTS models (429). Wait ~60 seconds and retry, or play with Browser Voice.${lastDetail ? ` (${lastDetail})` : ''}`
               : `Gemini TTS synthesis failed.${lastDetail ? ` (${lastDetail})` : ''}`,
         },
         { status: clientStatus }
