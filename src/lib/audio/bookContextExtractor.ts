@@ -673,3 +673,145 @@ export async function researchBookAndKeywords(
       charCount: typeof a.charCount === 'number' ? a.charCount : String(a.text).length,
     }));
 }
+
+const RESEARCH_CACHE_PREFIX = 'lunaris_podcast_research_v1:';
+
+export function buildResearchCacheKey(bookTitle: string, keywords: string[]): string {
+  const normTitle = bookTitle.trim().toLowerCase().slice(0, 64);
+  const normKws = [...keywords]
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .slice(0, 5)
+    .join(',');
+  return `${RESEARCH_CACHE_PREFIX}${normTitle}::${normKws}`;
+}
+
+export function loadCachedResearchAside(
+  bookTitle: string,
+  keywords: string[]
+): ExternalArticleContext[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(buildResearchCacheKey(bookTitle, keywords));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { savedAt?: number; articles?: ExternalArticleContext[] };
+    // Keep cached research dossiers fresh for 7 days
+    if (!parsed.savedAt || Date.now() - parsed.savedAt > 7 * 24 * 60 * 60 * 1000) return [];
+    return Array.isArray(parsed.articles) ? parsed.articles : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveResearchAside(
+  bookTitle: string,
+  keywords: string[],
+  articles: ExternalArticleContext[]
+): void {
+  if (typeof window === 'undefined' || articles.length === 0) return;
+  try {
+    window.localStorage.setItem(
+      buildResearchCacheKey(bookTitle, keywords),
+      JSON.stringify({ savedAt: Date.now(), articles: articles.slice(0, 4) })
+    );
+  } catch {
+    // Storage quota exceeded — non-fatal
+  }
+}
+
+/**
+ * Standalone Stage-1 Web Research downloader: runs a fast, focused search brief
+ * (via BYOK Gemini Live Google Search when enabled, plus free Wikipedia fallback),
+ * saves the resulting research dossier aside in localStorage, and returns ready-to-use
+ * ExternalArticleContext items so script generation NEVER times out (504) waiting on search.
+ */
+export async function downloadAndSaveWebResearch(params: {
+  bookTitle: string;
+  author?: string;
+  keywords: string[];
+  geminiApiKey?: string;
+  useGoogleSearch: boolean;
+}): Promise<{
+  articles: ExternalArticleContext[];
+  usedGoogleSearch: boolean;
+  note?: string;
+}> {
+  const { callGeminiProxyDetailed } = await import('@/lib/ai/geminiClient');
+  const collected: ExternalArticleContext[] = [];
+  const seenUrls = new Set<string>();
+  let usedGoogleSearch = false;
+  let note: string | undefined;
+
+  const cleanTitle = params.bookTitle.trim();
+  const cleanAuthor = params.author && !/unknown/i.test(params.author) ? params.author.trim() : '';
+  const kws = params.keywords.map((k) => k.trim()).filter(Boolean).slice(0, 6);
+
+  // 1. Standalone fast BYOK Gemini Live Google Search dossier (short brief = fast, no 504!)
+  if (params.useGoogleSearch && params.geminiApiKey?.trim()) {
+    const briefPrompt = `Compile a concise, factual podcast research brief (350–500 words max, plain text bullet points) for a book discussion on:
+- Book: "${cleanTitle}"${cleanAuthor ? ` by ${cleanAuthor}` : ''}
+${kws.length > 0 ? `- Focus Keywords: ${kws.join(', ')}` : ''}
+
+Include:
+1. Author background and why they wrote this book
+2. Key real-world context, cultural reception, or criticisms
+3. Concrete outside examples or studies connected to the focus keywords
+Keep it crisp and factual.`;
+
+    const res = await callGeminiProxyDetailed({
+      prompt: briefPrompt,
+      systemInstruction:
+        'You are a concise podcast researcher. Return a tight factual research brief with real context and zero fluff.',
+      thinkingLevel: 'low',
+      enableWebSearch: true,
+      userApiKey: params.geminiApiKey.trim(),
+    });
+
+    if (res.ok && res.data?.text) {
+      const hasCitations = Boolean(res.data.webSources && res.data.webSources.length > 0);
+      usedGoogleSearch = !res.data.webSearchSkipped;
+      if (res.data.webSearchSkipped) {
+        note = 'Google Search Grounding requires a paid Gemini tier — saved AI + Wikipedia background dossier instead.';
+      }
+      const primaryUrl = res.data.webSources?.[0]?.url || 'https://en.wikipedia.org';
+      const sourceLines = hasCitations
+        ? `\n\nCited Web Sources:\n${res.data.webSources!.map((s) => `- ${s.title}: ${s.url}`).join('\n')}`
+        : '';
+      const text = `${res.data.text.trim()}${sourceLines}`.slice(0, 4_500);
+      seenUrls.add(primaryUrl);
+      collected.push({
+        id: `ext-web-${Date.now()}`,
+        title: usedGoogleSearch
+          ? `Web Research Dossier: ${cleanTitle.slice(0, 48)}`
+          : `Background Brief: ${cleanTitle.slice(0, 48)}`,
+        url: primaryUrl,
+        text,
+        charCount: text.length,
+      });
+    } else if (res.error) {
+      note = `Live Google Search skipped (${res.error.slice(0, 110)}) — used free Wikipedia auto-research instead.`;
+    }
+  }
+
+  // 2. Supplement or fallback with fast free Wikipedia/reference articles via SSRF-safe /api/rss
+  if (collected.length < 3) {
+    try {
+      const wikiArticles = await researchBookAndKeywords(cleanTitle, cleanAuthor, kws);
+      for (const art of wikiArticles) {
+        if (!seenUrls.has(art.url) && collected.length < 3) {
+          seenUrls.add(art.url);
+          collected.push(art);
+        }
+      }
+    } catch {
+      // Non-fatal if Wikipedia unreachable
+    }
+  }
+
+  if (collected.length > 0) {
+    saveResearchAside(cleanTitle, kws, collected);
+  }
+
+  return { articles: collected, usedGoogleSearch, note };
+}

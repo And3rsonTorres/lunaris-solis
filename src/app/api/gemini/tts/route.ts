@@ -22,16 +22,26 @@ const MULTI_SPEAKER_TTS_MODELS = [
 ] as const;
 
 const ALLOWED_VOICES = new Set([
-  'Kore',
-  'Puck',
-  'Zephyr',
-  'Charon',
+  'Sulafat',
   'Aoede',
-  'Fenrir',
+  'Kore',
   'Leda',
-  'Orus',
+  'Zephyr',
   'Callirrhoe',
+  'Vindemiatrix',
+  'Despina',
+  'Achernar',
+  'Gacrux',
+  'Charon',
+  'Orus',
+  'Algenib',
+  'Fenrir',
+  'Puck',
   'Algieba',
+  'Enceladus',
+  'Umbriel',
+  'Schedar',
+  'Sadaltager',
 ]);
 
 /**

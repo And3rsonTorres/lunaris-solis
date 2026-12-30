@@ -215,12 +215,27 @@ export async function POST(request: NextRequest) {
     };
 
     // Standard Interactions API call (no deprecated temperature/top_p/top_k; store: false for Pure BYOK privacy)
+    // Strict wall-clock budget (46s total across attempts) so Vercel never terminates with a raw 504.
+    const startedAt = Date.now();
+    const TOTAL_DEADLINE_MS = 46_000;
+    const getRemainingMs = () => Math.max(0, TOTAL_DEADLINE_MS - (Date.now() - startedAt));
+
     let lastStatus = 502;
     let lastErrorDetail = '';
     let searchFallbackTriggered = false;
 
     const runInteraction = async (model: string, withSearch: boolean) => {
-      const interaction = await ai.interactions.create({
+      const rem = getRemainingMs();
+      if (rem < 5_000) {
+        throw new Error('Request timeout budget exhausted before fallback attempt.');
+      }
+      const attemptTimeout = Math.min(withSearch ? 24_000 : 22_000, rem - 1_500);
+      const attemptAi = new GoogleGenAI({
+        apiKey: activeKey,
+        httpOptions: { timeout: Math.max(6_000, attemptTimeout) },
+      });
+
+      const interaction = await attemptAi.interactions.create({
         model,
         input: wantsJson
           ? `${prompt}\n\nRespond with valid JSON only (no markdown fences, no commentary outside JSON).`
@@ -254,6 +269,10 @@ export async function POST(request: NextRequest) {
     };
 
     for (const model of MODEL_CANDIDATES) {
+      if (getRemainingMs() < 6_000) {
+        lastStatus = 504;
+        break;
+      }
       const tryWithSearch = enableWebSearch && !searchFallbackTriggered;
       try {
         const result = await runInteraction(model, tryWithSearch);
@@ -276,7 +295,11 @@ export async function POST(request: NextRequest) {
         // Google AI Studio Free Tier returns 429 RESOURCE_EXHAUSTED (or 403) when google_search
         // grounding is enabled on Gemini 3+ models — automatically retry the same model WITHOUT
         // google_search so the request still succeeds cleanly.
-        if (tryWithSearch && (lastStatus === 429 || lastStatus === 403 || lastStatus === 400)) {
+        if (
+          tryWithSearch &&
+          (lastStatus === 429 || lastStatus === 403 || lastStatus === 400 || lastStatus === 504) &&
+          getRemainingMs() >= 8_000
+        ) {
           searchFallbackTriggered = true;
           try {
             const retryNoSearch = await runInteraction(model, false);

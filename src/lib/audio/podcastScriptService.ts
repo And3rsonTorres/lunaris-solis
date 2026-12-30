@@ -425,17 +425,20 @@ export async function generatePodcastEpisode(
       : '';
 
   const speakerRule = isTwoHost
-    ? `STRICT TWO-HOST DIALOGUE RULES:
+    ? `STRICT TWO-HOST HUMAN DIALOGUE RULES:
 - Use EXACT speaker keys "hostA" (${hostAName}) and "hostB" (${hostBName}), alternating naturally so BOTH hosts speak ~45–55% of the turns.
-- ${hostAName} (hostA) is the insightful synthesizer who frames concrete arguments, scenes, and patterns from the source text.
-- ${hostBName} (hostB) is the sharp, curious co-host who reacts genuinely, challenges claims with "Wait, why does that actually matter?" or real-world counter-examples, and weaves in highlights/research.
+- ${hostAName} (hostA) is a warm, insightful studio host who frames concrete arguments, scenes, and patterns from the text in crisp spoken English (use contractions like "it's", "that's", "don't").
+- ${hostBName} (hostB) is a grounded, curious co-host who reacts spontaneously ("Wait—hold on...", "Oh, that's huge...", "Right, and here's the twist..."), challenges claims with counter-examples, and weaves in highlights/research.
+- Include an optional short "delivery" tone hint on each turn (3–6 words, e.g. "warm and curious", "playfully skeptical", "thoughtful and unhurried", "animated realization") so the studio voice actor changes inflection naturally.
+- You may occasionally use subtle inline vocal pauses like <short pause> or <breath> (at most once every 3–4 turns) where a real human host would pause for emphasis — NEVER use square-bracket stage directions like [laughs] or (pause).
 - Every turn MUST be 3–6 natural spoken sentences (55–95 words). NEVER read quotes verbatim like a textbook or robot — unpack the meaning, tension, and stakes.`
     : `STRICT SOLO NARRATOR RULES:
 - Use ONLY speaker key "hostA" (${hostAName}), broken into rich spoken segments of 4–6 sentences (65–95 words each).
+- Include a short "delivery" tone hint on each turn (e.g. "calm and reflective", "warm, leaning in").
 - Synthesize meaning, hidden connections, and real-world stakes — NEVER just read the source text out loud.`;
 
   const systemInstruction =
-    'You are an executive podcast producer and literary critic creating NPR/NotebookLM-caliber audio discussions. You write fluid, genuinely insightful, coherent dialogue grounded in specific ideas, chapters, and research from the provided material. You NEVER output robotic read-aloud stubs, NEVER use markdown asterisks or stage directions like [laughs], and ALWAYS obey target turn counts, word counts, and strict JSON schemas.';
+    'You are an executive podcast producer creating NPR/NotebookLM-caliber human audio conversations. Your hosts speak like real people in a studio—using natural contractions, genuine reactions, rhetorical pushback, and varied pacing—never robotic TTS prose or markdown formatting. You ALWAYS obey target turn counts, word counts, and strict JSON schemas.';
 
   const fullContextStr =
     contextBlocks.join('\n\n') ||
@@ -446,7 +449,7 @@ export async function generatePodcastEpisode(
 HARD LENGTH & QUALITY REQUIREMENTS:
 - Total turns: ${turnTarget.min}–${turnTarget.max} turns.
 - Total spoken word count across all turns: AT LEAST ${turnTarget.minWords} words (${turnTarget.label} at a relaxed conversational pace).
-- No markdown asterisks, no stage directions like "[laughs]" or "(pause)", no robotic "Let's read quote number 1".
+- No markdown asterisks, no square-bracket stage directions like "[laughs]" or "(pause)", no robotic "Let's read quote number 1".
 ${spoilerRule}${keywordRule}${externalRule}
 ${speakerRule}
 
@@ -461,8 +464,8 @@ Return STRICT JSON with this exact shape:
   "blindSpots": ["2–3 sharp blind spots, counter-arguments, or unexplored tensions"],
   "followUpPrompts": ["2–3 thought-provoking follow-up reflection prompts tied to specific ideas in the text"],
   "turns": [
-    { "speaker": "hostA", "text": "Substantive spoken dialogue turn (55-95 words)..." },
-    { "speaker": "hostB", "text": "Substantive co-host response challenging or deepening the point (55-95 words)..." }
+    { "speaker": "hostA", "delivery": "warm and curious", "text": "Substantive spoken dialogue turn (55-95 words)..." },
+    { "speaker": "hostB", "delivery": "grounded, gently skeptical", "text": "Substantive co-host response challenging or deepening the point (55-95 words)..." }
   ]
 }`;
 
@@ -513,11 +516,18 @@ Return STRICT JSON with this exact shape:
         const text = cleanText(String(rec.text || ''), 1200);
         if (!text) return null;
         const speaker = resolveSpeakerRole(rec.speaker, isTwoHost, hostBName);
+        const rawDelivery = typeof rec.delivery === 'string'
+          ? rec.delivery
+          : typeof rec.deliveryStyle === 'string'
+            ? rec.deliveryStyle
+            : '';
+        const deliveryStyle = rawDelivery.trim().slice(0, 120) || undefined;
         return {
           id: `${idPrefix}-${idx}`,
           speaker,
           speakerName: speaker === 'hostB' ? hostBName : hostAName,
           text,
+          ...(deliveryStyle ? { deliveryStyle } : {}),
         };
       })
       .filter((x): x is PodcastTurn => x !== null);
@@ -1128,7 +1138,11 @@ export function buildPodcastMarkdownExport(episode: PodcastEpisode): {
   lines.push('## Transcript', '');
 
   for (const turn of episode.turns) {
-    lines.push(`**${turn.speakerName}**${fmtTime(turn.startTime)}: ${turn.text}`, '');
+    const readableText = turn.text
+      .replace(/<(?:short pause|pause|long pause|breath|laugh|chuckle|sigh|gasp|cough|hmm)>/gi, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    lines.push(`**${turn.speakerName}**${fmtTime(turn.startTime)}: ${readableText}`, '');
   }
 
   return {

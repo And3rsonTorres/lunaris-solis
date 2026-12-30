@@ -38,6 +38,125 @@ export interface GeminiProxyResult {
   status?: number;
 }
 
+async function callGeminiDirectBrowser(
+  req: GeminiProxyRequest,
+  apiKey: string
+): Promise<GeminiProxyResult> {
+  const models = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'] as const;
+  const wantsJson = req.responseMimeType === 'application/json';
+  const inputText = wantsJson
+    ? `${req.prompt}\n\nRespond with valid JSON only (no markdown fences, no commentary outside JSON).`
+    : req.prompt;
+
+  let lastStatus = 502;
+  let lastError = 'Direct Gemini browser fallback failed.';
+  let skipSearch = false;
+
+  for (const model of models) {
+    const withSearch = Boolean(req.enableWebSearch && !skipSearch);
+    try {
+      const payload: Record<string, unknown> = {
+        model,
+        input: inputText,
+        generation_config: {
+          thinking_level: req.thinkingLevel || 'low',
+          max_output_tokens: 32_768,
+        },
+        store: false,
+      };
+      if (req.systemInstruction?.trim()) {
+        payload.system_instruction = req.systemInstruction.trim().slice(0, 8_000);
+      }
+      if (withSearch) {
+        payload.tools = [{ type: 'google_search' }];
+      }
+
+      const res = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastStatus = res.status;
+        lastError =
+          (data as { error?: { message?: string } })?.error?.message ||
+          `Gemini returned HTTP ${res.status}.`;
+        if (withSearch && (res.status === 429 || res.status === 403 || res.status === 400)) {
+          skipSearch = true;
+        }
+        if (res.status === 401) break;
+        continue;
+      }
+
+      // Extract text from steps[] (May 2026+ schema) or outputs[]
+      const steps = Array.isArray((data as { steps?: unknown }).steps)
+        ? ((data as { steps: unknown[] }).steps)
+        : Array.isArray((data as { outputs?: unknown }).outputs)
+          ? ((data as { outputs: unknown[] }).outputs)
+          : [];
+      const textParts: string[] = [];
+      const webSources: Array<{ title: string; url: string }> = [];
+      const seenUrls = new Set<string>();
+
+      for (const s of steps) {
+        if (!s || typeof s !== 'object') continue;
+        const rec = s as Record<string, unknown>;
+        if (typeof rec.text === 'string' && rec.type === 'text') {
+          textParts.push(rec.text);
+        }
+        if (Array.isArray(rec.content)) {
+          for (const part of rec.content) {
+            if (!part || typeof part !== 'object') continue;
+            const p = part as Record<string, unknown>;
+            if (p.type === 'text' && typeof p.text === 'string') {
+              textParts.push(p.text);
+            }
+            if (Array.isArray(p.annotations)) {
+              for (const ann of p.annotations) {
+                if (!ann || typeof ann !== 'object') continue;
+                const a = ann as Record<string, unknown>;
+                const u = typeof a.url === 'string' ? a.url.trim() : '';
+                if (/^https:\/\//i.test(u) && !seenUrls.has(u) && webSources.length < 8) {
+                  seenUrls.add(u);
+                  webSources.push({
+                    title: typeof a.title === 'string' && a.title.trim() ? a.title.trim() : u,
+                    url: u,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const combined = textParts.join('\n').trim();
+      if (combined) {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            text: combined,
+            model,
+            gateway: 'ai-studio',
+            engineUsed: 'gemini',
+            ...(webSources.length > 0 ? { webSources } : {}),
+            ...(skipSearch ? { webSearchSkipped: true } : {}),
+          },
+        };
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : lastError;
+    }
+  }
+
+  return { ok: false, status: lastStatus, error: lastError };
+}
+
 export async function callGeminiProxyDetailed(
   req: GeminiProxyRequest
 ): Promise<GeminiProxyResult> {
@@ -59,6 +178,11 @@ export async function callGeminiProxyDetailed(
         userApiKey: trimmedKey,
       }),
     });
+
+    // If Vercel serverless timed out (504), retry direct browser -> Google API (no 60s serverless ceiling!)
+    if (res.status === 504) {
+      return callGeminiDirectBrowser(req, trimmedKey);
+    }
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

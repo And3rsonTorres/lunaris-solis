@@ -3,41 +3,186 @@ import { PodcastEpisode, PodcastTurn } from '@/types/writing';
 export interface PodcastVoiceOption {
   id: string;
   label: string;
+  gender: 'female' | 'male';
   vibe: string;
 }
 
-/** The 10 neural voices supported by /api/gemini/tts */
+/** Contrasting studio neural voices supported by /api/gemini/tts (clearly tagged Female / Male) */
 export const PODCAST_VOICES: readonly PodcastVoiceOption[] = [
-  { id: 'Kore', label: 'Kore', vibe: 'Warm & clear host' },
-  { id: 'Puck', label: 'Puck', vibe: 'Curious & lively co-host' },
-  { id: 'Zephyr', label: 'Zephyr', vibe: 'Calm sunlit narrator' },
-  { id: 'Charon', label: 'Charon', vibe: 'Deep & thoughtful critic' },
-  { id: 'Aoede', label: 'Aoede', vibe: 'Expressive storyteller' },
-  { id: 'Fenrir', label: 'Fenrir', vibe: 'Crisp & direct analyst' },
-  { id: 'Leda', label: 'Leda', vibe: 'Gentle & reflective' },
-  { id: 'Orus', label: 'Orus', vibe: 'Grounded & steady' },
-  { id: 'Callirrhoe', label: 'Callirrhoe', vibe: 'Bright & conversational' },
-  { id: 'Algieba', label: 'Algieba', vibe: 'Measured essayist' },
+  // Female studio voices
+  { id: 'Sulafat', label: 'Sulafat', gender: 'female', vibe: 'Warm NPR-style host' },
+  { id: 'Aoede', label: 'Aoede', gender: 'female', vibe: 'Breezy, natural storyteller' },
+  { id: 'Kore', label: 'Kore', gender: 'female', vibe: 'Clear & articulate anchor' },
+  { id: 'Leda', label: 'Leda', gender: 'female', vibe: 'Expressive & curious' },
+  { id: 'Zephyr', label: 'Zephyr', gender: 'female', vibe: 'Bright & sunlit' },
+  { id: 'Callirrhoe', label: 'Callirrhoe', gender: 'female', vibe: 'Easy-going conversationalist' },
+  { id: 'Vindemiatrix', label: 'Vindemiatrix', gender: 'female', vibe: 'Gentle & reflective' },
+  // Male studio voices (deep & contrasting baritones first)
+  { id: 'Charon', label: 'Charon', gender: 'male', vibe: 'Deep baritone critic' },
+  { id: 'Orus', label: 'Orus', gender: 'male', vibe: 'Grounded, resonant co-host' },
+  { id: 'Algenib', label: 'Algenib', gender: 'male', vibe: 'Rich, gravelly conversationalist' },
+  { id: 'Fenrir', label: 'Fenrir', gender: 'male', vibe: 'Crisp, lively analyst' },
+  { id: 'Algieba', label: 'Algieba', gender: 'male', vibe: 'Smooth, measured essayist' },
+  { id: 'Puck', label: 'Puck', gender: 'male', vibe: 'Upbeat & playful' },
 ];
+
+const FEMALE_NAME_HINTS =
+  /^(nora|maya|clara|elena|sophia|emma|olivia|ava|chloe|zoe|aria|hannah|grace|sarah|rachel|emily|anna|julia|laura|lena|eliza|nadia|amara|priya|solis narrator)$/i;
+const MALE_NAME_HINTS =
+  /^(theo|leo|julian|marcus|liam|noah|oliver|lucas|ethan|james|daniel|david|alex|sam|max|ben|henry|jack|miles|arthur|owen|caleb|felix|nathan)$/i;
+
+/**
+ * Matches real contrasting studio voices to host names (Female + Deep Male contrast)
+ * so Nora & Theo, Maya & Leo, Clara & Julian, or custom names sound unmistakably distinct.
+ */
+export function getRecommendedVoicesForHosts(
+  hostAName: string,
+  hostBName: string,
+  twoHost: boolean
+): { voiceA: string; voiceB: string } {
+  const aTrim = hostAName.trim();
+  const bTrim = hostBName.trim();
+
+  // Named signature pairings for maximum natural contrast
+  const aLower = aTrim.toLowerCase();
+  const bLower = bTrim.toLowerCase();
+  if (aLower === 'nora' && bLower === 'theo') return { voiceA: 'Sulafat', voiceB: 'Charon' };
+  if (aLower === 'maya' && bLower === 'leo') return { voiceA: 'Sulafat', voiceB: 'Orus' };
+  if (aLower === 'clara' && bLower === 'julian') return { voiceA: 'Aoede', voiceB: 'Algenib' };
+
+  const aIsMale = MALE_NAME_HINTS.test(aTrim) && !FEMALE_NAME_HINTS.test(aTrim);
+  const bIsMale = MALE_NAME_HINTS.test(bTrim) && !FEMALE_NAME_HINTS.test(bTrim);
+  const bIsFemale = FEMALE_NAME_HINTS.test(bTrim) && !MALE_NAME_HINTS.test(bTrim);
+
+  const voiceA = aIsMale ? 'Charon' : 'Sulafat';
+  if (!twoHost) return { voiceA, voiceB: voiceA };
+
+  const voiceB = bIsMale
+    ? voiceA === 'Charon'
+      ? 'Orus'
+      : 'Charon'
+    : bIsFemale
+      ? voiceA === 'Sulafat'
+        ? 'Aoede'
+        : 'Sulafat'
+      : voiceA === 'Charon'
+        ? 'Sulafat'
+        : 'Charon';
+
+  return { voiceA, voiceB };
+}
+
+/**
+ * Strips Gemini 3.8 inline vocal event tags (<short pause>, <breath>, <laugh>, <sigh>)
+ * so transcripts and Web Speech fallback read cleanly without ever speaking tag names aloud.
+ */
+export function stripInlineVocalTags(text: string): string {
+  return text
+    .replace(/<(?:short pause|pause|long pause|breath|laugh|chuckle|sigh|gasp|cough|hmm)>/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
 
 const TARGET_SAMPLE_RATE = 24_000;
 const PAUSE_BETWEEN_TURNS_SEC = 0.42;
-const PAUSE_BETWEEN_SCENES_SEC = 0.36;
-// 10 turns (~700 words, ~4.5 min) stays well inside Gemini 3.8 Flash TTS's 10.9-min ceiling
-// while reducing a full 10-minute Deep Dive to just 2 TTS API calls (Free-Tier RPM friendly!).
-const SCENE_TURN_CHUNK_SIZE = 10;
+const PAUSE_BETWEEN_SCENES_SEC = 0.34;
+// 6 turns (~420 words, ~2.5 min) renders fast (~12–18s, zero Vercel 504 timeouts)
+// while keeping full multi-speaker chemistry in just 2–3 TTS calls for 5–10 min episodes.
+const SCENE_TURN_CHUNK_SIZE = 6;
 
-const HOST_A_STYLE = 'warm, thoughtful, unhurried podcast host';
-const HOST_B_STYLE = 'curious, expressive, conversational podcast co-host';
+const HOST_A_FALLBACK_STYLES = [
+  'warm, natural podcast host speaking conversationally at a relaxed, unhurried pace',
+  'thoughtful, engaged NPR-style host leaning into a key idea with natural warmth',
+  'reflective, genuine storyteller pacing each point naturally',
+];
+const HOST_B_FALLBACK_STYLES = [
+  'grounded, curious co-host reacting spontaneously in a real studio conversation',
+  'conversational, gently skeptical co-host asking a sharp follow-up question',
+  'warm, animated co-host connecting an insight with authentic enthusiasm',
+];
+
+function inferTurnDeliveryStyle(turn: PodcastTurn, index: number): string {
+  if (turn.deliveryStyle?.trim()) {
+    return turn.deliveryStyle.trim().slice(0, 120);
+  }
+  const text = turn.text;
+  const isB = turn.speaker === 'hostB';
+  if (/\?$/.test(text.trim()) || /\b(wait|hold on|really|but why)\b/i.test(text)) {
+    return isB
+      ? 'curious, spontaneously inquisitive co-host in a natural studio conversation'
+      : 'warm, genuinely curious podcast host posing an intriguing question';
+  }
+  if (/!/.test(text) || /<laugh>/i.test(text)) {
+    return isB
+      ? 'animated, warmly amused co-host reacting naturally with lively energy'
+      : 'warm, delighted podcast host reacting genuinely with conversational energy';
+  }
+  const pool = isB ? HOST_B_FALLBACK_STYLES : HOST_A_FALLBACK_STYLES;
+  return pool[index % pool.length];
+}
 
 function resolveDistinctVoicesForEpisode(episode: PodcastEpisode): { voiceA: string; voiceB: string } {
-  const voiceA = episode.hostAVoice?.trim() || 'Kore';
-  let voiceB = episode.hostBVoice?.trim() || 'Puck';
+  const recommended = getRecommendedVoicesForHosts(
+    episode.hostAName || 'Nora',
+    episode.hostBName || 'Theo',
+    episode.turns.some((t) => t.speaker === 'hostB')
+  );
+  const voiceA = episode.hostAVoice?.trim() || recommended.voiceA;
+  let voiceB = episode.hostBVoice?.trim() || recommended.voiceB;
   const hasHostB = episode.turns.some((t) => t.speaker === 'hostB');
   if (hasHostB && voiceA === voiceB) {
-    voiceB = voiceA === 'Puck' ? 'Charon' : voiceA === 'Kore' ? 'Puck' : 'Kore';
+    const aOpt = PODCAST_VOICES.find((v) => v.id === voiceA);
+    voiceB = aOpt?.gender === 'male' ? 'Sulafat' : 'Charon';
   }
   return { voiceA, voiceB };
+}
+
+/**
+ * Plays a short 1-sentence voice audition sample via BYOK Gemini 3.8 Flash TTS
+ * (or browser fallback if no API key) so the user can hear real voice contrast before rendering.
+ */
+export async function previewPodcastVoice(
+  voiceId: string,
+  hostName: string,
+  apiKey?: string
+): Promise<void> {
+  const sampleText = `Hey, I'm ${hostName}. Let's unpack the real ideas behind your book at an easy, natural pace.`;
+  const cleanKey = apiKey?.trim();
+  if (cleanKey) {
+    const res = await fetch('/api/gemini/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: sampleText,
+        voice: voiceId,
+        speaker: hostName,
+        style: 'warm, natural, human studio podcast host introducing themselves',
+        userApiKey: cleanKey,
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error((errBody as { error?: string })?.error || `Voice preview failed (HTTP ${res.status}).`);
+    }
+    const buf = await res.arrayBuffer();
+    const blob = new Blob([buf], { type: res.headers.get('Content-Type') || 'audio/wav' });
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.onended = () => URL.revokeObjectURL(url);
+    audio.onerror = () => URL.revokeObjectURL(url);
+    await audio.play();
+    return;
+  }
+
+  // Zero-key browser voice preview
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(sampleText);
+    const opt = PODCAST_VOICES.find((v) => v.id === voiceId);
+    u.pitch = opt?.gender === 'male' ? 0.84 : 1.06;
+    u.rate = 0.94;
+    window.speechSynthesis.speak(u);
+  }
 }
 
 /**
@@ -191,7 +336,7 @@ export async function synthesizePodcastWav(
   const synthesizeSingleTurn = async (turn: PodcastTurn, index: number) => {
     const isB = turn.speaker === 'hostB';
     const voice = isB ? voiceB : voiceA;
-    const style = isB ? HOST_B_STYLE : HOST_A_STYLE;
+    const style = inferTurnDeliveryStyle(turn, index);
 
     options.onProgress?.({
       completedTurns: index,
@@ -263,17 +408,17 @@ export async function synthesizePodcastWav(
         options.onProgress?.({
           completedTurns: startIdx,
           totalTurns: episode.turns.length,
-          statusMessage: `Synthesizing Scene ${sceneNum}/${totalScenes} (${voiceA} & ${voiceB} · turns ${startIdx + 1}–${startIdx + chunk.length})…`,
+          statusMessage: `Synthesizing Scene ${sceneNum}/${totalScenes} (${episode.hostAName}·${voiceA} & ${episode.hostBName}·${voiceB})…`,
         });
 
         let sceneSucceeded = false;
         try {
           const res = await fetchTtsWithRetry(
             {
-              turns: chunk.map((t) => ({
+              turns: chunk.map((t, relIdx) => ({
                 speaker: t.speakerName,
                 voice: t.speaker === 'hostB' ? voiceB : voiceA,
-                style: t.speaker === 'hostB' ? HOST_B_STYLE : HOST_A_STYLE,
+                style: inferTurnDeliveryStyle(t, startIdx + relIdx),
                 text: t.text,
               })),
               userApiKey: cleanKey,
@@ -490,7 +635,7 @@ export function createWebSpeechEpisodePlayer(
     callbacks.onPlayingChange(true);
 
     const turn = turns[idx];
-    const chunks = chunkTurnForWebSpeech(turn.text);
+    const chunks = chunkTurnForWebSpeech(stripInlineVocalTags(turn.text));
     const { voiceA, voiceB } = pickVoices();
 
     const speakChunk = (chunkIdx: number) => {

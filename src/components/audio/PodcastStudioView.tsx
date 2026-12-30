@@ -54,18 +54,22 @@ import {
   ExternalArticleContext,
   ExtractedBookContext,
   checkBooksLocalAvailability,
+  downloadAndSaveWebResearch,
   extractBookContextForPodcast,
   extractBookKeywords,
   fetchExternalArticleForPodcast,
   hydrateBookFromLocalFile,
   hydrateBookFromTurso,
-  researchBookAndKeywords,
+  loadCachedResearchAside,
 } from '@/lib/audio/bookContextExtractor';
 import {
   PODCAST_VOICES,
   SynthesizeWavProgress,
   WebSpeechEpisodeController,
   createWebSpeechEpisodePlayer,
+  getRecommendedVoicesForHosts,
+  previewPodcastVoice,
+  stripInlineVocalTags,
   synthesizePodcastWav,
 } from '@/lib/audio/podcastAudio';
 import { getPodcastAudioBlob, savePodcastAudioBlob } from '@/lib/storage/idb';
@@ -145,11 +149,18 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
     : ['previously-on', 'book-club'];
 
   // Composer state
-  const [format, setFormat] = useState<PodcastFormat>(isSolis ? 'deep-dive' : 'previously-on');
+  const initialFormat: PodcastFormat = isSolis ? 'deep-dive' : 'previously-on';
+  const initialVoices = getRecommendedVoicesForHosts(
+    FORMAT_META[initialFormat].defaultHostA,
+    FORMAT_META[initialFormat].defaultHostB,
+    FORMAT_META[initialFormat].twoHost
+  );
+  const [format, setFormat] = useState<PodcastFormat>(initialFormat);
   const [length, setLength] = useState<PodcastLength>('standard');
   const [bookScope, setBookScope] = useState<BookContextScope>('up-to-progress');
-  const [hostAVoice, setHostAVoice] = useState<string>(isSolis ? 'Kore' : 'Zephyr');
-  const [hostBVoice, setHostBVoice] = useState<string>('Puck');
+  const [hostAVoice, setHostAVoice] = useState<string>(initialVoices.voiceA);
+  const [hostBVoice, setHostBVoice] = useState<string>(initialVoices.voiceB);
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [autoRenderAudio, setAutoRenderAudio] = useState<boolean>(false);
 
   // Compact user-selectable sources (never auto-dump everything!)
@@ -513,27 +524,44 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
         }
       }
 
-      // Auto-fetch verified external background articles for the book name + selected keywords when enabled
+      // Stage 1 (Decoupled): Load or download web research dossier & put it aside BEFORE script writing
+      // so Act 1 / Act 2 never time out (504) waiting on Google Search during script synthesis!
       let mergedExternalArticles = [...externalArticles];
-      if (
-        autoResearchOnGenerate &&
+      const wantsResearchStage =
         format !== 'previously-on' &&
+        (enableWebSearch || autoResearchOnGenerate) &&
         mergedExternalArticles.length === 0 &&
-        chosenBooks.length > 0
-      ) {
-        try {
-          setStatusMessage(`Researching background info for "${chosenBooks[0].title}" & selected keywords…`);
-          const found = await researchBookAndKeywords(
-            chosenBooks[0].title,
-            chosenBooks[0].author,
-            selectedKeywords
-          );
-          if (found.length > 0) {
-            mergedExternalArticles = found;
-            setExternalArticles(found);
+        (chosenBooks.length > 0 || chosenDrafts.length > 0);
+
+      if (wantsResearchStage) {
+        const researchTitle = chosenBooks[0]?.title || chosenDrafts[0]?.title || '';
+        const researchAuthor = chosenBooks[0]?.author;
+        const cached = researchTitle ? loadCachedResearchAside(researchTitle, selectedKeywords) : [];
+        if (cached.length > 0) {
+          mergedExternalArticles = cached;
+          setExternalArticles(cached);
+          setStatusMessage(`Loaded saved research dossier (${cached.length} source${cached.length === 1 ? '' : 's'}) from cache…`);
+        } else if (researchTitle) {
+          try {
+            setStatusMessage(
+              enableWebSearch && geminiApiKey?.trim()
+                ? `Stage 1: Running standalone web search for "${researchTitle}" & saving dossier aside…`
+                : `Stage 1: Fetching background research for "${researchTitle}" & saving aside…`
+            );
+            const researchRes = await downloadAndSaveWebResearch({
+              bookTitle: researchTitle,
+              author: researchAuthor,
+              keywords: selectedKeywords,
+              geminiApiKey,
+              useGoogleSearch: Boolean(enableWebSearch && geminiApiKey?.trim()),
+            });
+            if (researchRes.articles.length > 0) {
+              mergedExternalArticles = researchRes.articles;
+              setExternalArticles(researchRes.articles);
+            }
+          } catch {
+            // Non-fatal: proceed directly with local book prose
           }
-        } catch {
-          // Non-fatal: continue with book prose even if Wikipedia lookup fails
         }
       }
 
@@ -545,7 +573,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
       setStatusMessage(
         geminiApiKey?.trim()
-          ? 'Synthesizing multi-act podcast dialogue via BYOK Gemini (enforcing full depth & 2-host structure)…'
+          ? 'Stage 2: Synthesizing multi-act podcast dialogue from your book & saved research…'
           : 'Synthesizing local offline script (add your BYOK Gemini key in Settings for full multi-act AI discussions & studio voices)…'
       );
 
@@ -558,7 +586,8 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
         bookContexts,
         externalArticles: mergedExternalArticles,
         focusKeywords: selectedKeywords,
-        enableWebSearch: enableWebSearch && format !== 'previously-on',
+        // Web search already ran & was saved aside in Stage 1 — never block script acts on search!
+        enableWebSearch: false,
         highlights: chosenHighlights,
         hostAVoice: distinctVoices.hostAVoice,
         hostBVoice: distinctVoices.hostBVoice,
@@ -573,7 +602,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       const estMin = Math.max(1, Math.round(wordCount / 145));
       const uniqueSpeakers = new Set(ep.turns.map((t) => t.speaker)).size;
       setStatusMessage(
-        `Generated "${ep.title}" — ${ep.turns.length} turns · ${wordCount} words (~${estMin} min) · ${uniqueSpeakers} host${uniqueSpeakers === 1 ? '' : 's'}${ep.showNotes.groundingLabel ? ` · ${ep.showNotes.groundingLabel}` : ''} (${ep.engineUsed === 'ai-gemini' ? 'BYOK Gemini' : ep.engineUsed === 'ai-local' ? 'On-Device AI' : 'Offline Fallback'}).`
+        `Generated "${ep.title}" — ${ep.turns.length} turns · ${wordCount} words (~${estMin} min) · ${uniqueSpeakers} host${uniqueSpeakers === 1 ? '' : 's'}${ep.showNotes.groundingLabel ? ` · ${ep.showNotes.groundingLabel}` : ''} (${ep.engineUsed === 'ai-gemini' ? 'BYOK Gemini' : ep.engineUsed === 'ai-local' ? 'On-Device AI' : 'Offline Fallback'}). Click "Render Real Studio Voices (.wav)" below to hear ${ep.hostAName} (${ep.hostAVoice})${FORMAT_META[ep.format].twoHost ? ` & ${ep.hostBName} (${ep.hostBVoice})` : ''}.`
       );
 
       if (autoRenderAudio && geminiApiKey?.trim()) {
@@ -653,14 +682,24 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   const currentPrimaryBookId = primarySelectedBook?.id || null;
   if (currentPrimaryBookId !== prevKeywordBookId) {
     setPrevKeywordBookId(currentPrimaryBookId);
-    setSelectedKeywords(
-      primarySelectedBook
-        ? extractBookKeywords(primarySelectedBook, undefined, primaryBookHighlights)
-            .filter((k) => k.source === 'title')
-            .slice(0, 2)
-            .map((k) => k.term)
-        : []
-    );
+    const defaultKws = primarySelectedBook
+      ? extractBookKeywords(primarySelectedBook, undefined, primaryBookHighlights)
+          .filter((k) => k.source === 'title')
+          .slice(0, 2)
+          .map((k) => k.term)
+      : [];
+    setSelectedKeywords(defaultKws);
+    const cachedAside = primarySelectedBook
+      ? loadCachedResearchAside(primarySelectedBook.title, defaultKws)
+      : [];
+    setExternalArticles((prev) => {
+      const manualOnly = prev.filter(
+        (a) => !a.id.startsWith('ext-auto-') && !a.id.startsWith('ext-web-')
+      );
+      if (cachedAside.length === 0) return manualOnly;
+      const seen = new Set(manualOnly.map((a) => a.url));
+      return [...manualOnly, ...cachedAside.filter((a) => !seen.has(a.url))].slice(0, 4);
+    });
   }
 
   const handleToggleKeyword = (term: string) => {
@@ -683,6 +722,18 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
     setCustomKeywordInput('');
   };
 
+  const handlePreviewVoice = async (voiceId: string, hostName: string) => {
+    setErrorMessage(null);
+    setPreviewingVoiceId(voiceId);
+    try {
+      await previewPodcastVoice(voiceId, hostName, geminiApiKey);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Voice preview failed.');
+    } finally {
+      setPreviewingVoiceId(null);
+    }
+  };
+
   const handleAutoResearchBook = async () => {
     const targetTitle =
       primarySelectedBook?.title ||
@@ -696,19 +747,29 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
     }
     setErrorMessage(null);
     setIsAutoResearching(true);
+    setStatusMessage(
+      enableWebSearch && geminiApiKey?.trim()
+        ? `Downloading Live Web Search research dossier for "${targetTitle}" & saving aside…`
+        : `Downloading background research for "${targetTitle}" & selected keywords…`
+    );
     try {
-      const found = await researchBookAndKeywords(
-        targetTitle,
-        primarySelectedBook?.author,
-        selectedKeywords
-      );
-      if (found.length === 0) {
-        setStatusMessage('No matching public reference articles found — try selecting broader keywords or enabling Live Web Search.');
+      const res = await downloadAndSaveWebResearch({
+        bookTitle: targetTitle,
+        author: primarySelectedBook?.author,
+        keywords: selectedKeywords,
+        geminiApiKey,
+        useGoogleSearch: Boolean(enableWebSearch && geminiApiKey?.trim()),
+      });
+      if (res.articles.length === 0) {
+        setStatusMessage(
+          res.note ||
+            'No matching public reference articles found — try selecting broader keywords or pasting an article URL.'
+        );
       } else {
         setExternalArticles((prev) => {
           const existingUrls = new Set(prev.map((a) => a.url));
           const merged = [...prev];
-          for (const item of found) {
+          for (const item of res.articles) {
             if (!existingUrls.has(item.url) && merged.length < 3) {
               existingUrls.add(item.url);
               merged.push(item);
@@ -717,7 +778,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
           return merged;
         });
         setStatusMessage(
-          `Found ${found.length} external reference source${found.length === 1 ? '' : 's'} for "${targetTitle}" & selected keywords.`
+          `Saved ${res.articles.length} research source${res.articles.length === 1 ? '' : 's'} aside for "${targetTitle}"${res.usedGoogleSearch ? ' (via Live Google Search)' : ''}. Ready to generate without timeouts!${res.note ? ` ${res.note}` : ''}`
         );
       }
     } catch (err) {
@@ -1037,7 +1098,16 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 <button
                   key={fmt}
                   type="button"
-                  onClick={() => setFormat(fmt)}
+                  onClick={() => {
+                    setFormat(fmt);
+                    const rec = getRecommendedVoicesForHosts(
+                      FORMAT_META[fmt].defaultHostA,
+                      FORMAT_META[fmt].defaultHostB,
+                      FORMAT_META[fmt].twoHost
+                    );
+                    setHostAVoice(rec.voiceA);
+                    setHostBVoice(rec.voiceB);
+                  }}
                   data-testid={`format-btn-${fmt}`}
                   className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
                     format === fmt
@@ -1053,7 +1123,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-[10px] font-mono uppercase text-[var(--text-faint)]">Episode Length &amp; Voices</span>
+            <span className="text-[10px] font-mono uppercase text-[var(--text-faint)]">Episode Length &amp; Studio Voices</span>
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
@@ -1078,15 +1148,22 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <label className="flex items-center gap-1.5 text-[11px]">
-                <span className="text-[var(--text-faint)]">Host A:</span>
+              <div className="flex items-center gap-1 text-[11px]">
+                <span className="text-[var(--text-faint)] font-medium">
+                  {FORMAT_META[format].defaultHostA}:
+                </span>
                 <select
+                  aria-label={`${FORMAT_META[format].defaultHostA} voice`}
                   value={hostAVoice}
                   onChange={(e) => {
                     const nextA = e.target.value;
                     setHostAVoice(nextA);
                     if (FORMAT_META[format].twoHost && nextA === hostBVoice) {
-                      const fallback = PODCAST_VOICES.find((v) => v.id !== nextA)?.id || 'Puck';
+                      const nextOpt = PODCAST_VOICES.find((v) => v.id === nextA);
+                      const fallback =
+                        PODCAST_VOICES.find((v) => v.id !== nextA && v.gender !== nextOpt?.gender)?.id ||
+                        PODCAST_VOICES.find((v) => v.id !== nextA)?.id ||
+                        'Charon';
                       setHostBVoice(fallback);
                     }
                   }}
@@ -1094,22 +1171,42 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 >
                   {PODCAST_VOICES.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.label} — {v.vibe}
+                      {v.label} ({v.gender === 'female' ? '♀' : '♂'}) — {v.vibe}
                     </option>
                   ))}
                 </select>
-              </label>
+                <button
+                  type="button"
+                  disabled={previewingVoiceId !== null}
+                  onClick={() => void handlePreviewVoice(hostAVoice, FORMAT_META[format].defaultHostA)}
+                  title={`Audition ${FORMAT_META[format].defaultHostA}'s voice (${hostAVoice})`}
+                  className="p-1 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--accent)] disabled:opacity-45"
+                >
+                  {previewingVoiceId === hostAVoice ? (
+                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="w-3 h-3" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
 
               {FORMAT_META[format].twoHost && (
-                <label className="flex items-center gap-1.5 text-[11px]">
-                  <span className="text-[var(--text-faint)]">Host B:</span>
+                <div className="flex items-center gap-1 text-[11px]">
+                  <span className="text-[var(--text-faint)] font-medium">
+                    {FORMAT_META[format].defaultHostB}:
+                  </span>
                   <select
+                    aria-label={`${FORMAT_META[format].defaultHostB} voice`}
                     value={hostBVoice}
                     onChange={(e) => {
                       const nextB = e.target.value;
                       setHostBVoice(nextB);
                       if (nextB === hostAVoice) {
-                        const fallback = PODCAST_VOICES.find((v) => v.id !== nextB)?.id || 'Kore';
+                        const nextOpt = PODCAST_VOICES.find((v) => v.id === nextB);
+                        const fallback =
+                          PODCAST_VOICES.find((v) => v.id !== nextB && v.gender !== nextOpt?.gender)?.id ||
+                          PODCAST_VOICES.find((v) => v.id !== nextB)?.id ||
+                          'Sulafat';
                         setHostAVoice(fallback);
                       }
                     }}
@@ -1117,11 +1214,24 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                   >
                     {PODCAST_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
-                        {v.label} — {v.vibe}
+                        {v.label} ({v.gender === 'female' ? '♀' : '♂'}) — {v.vibe}
                       </option>
                     ))}
                   </select>
-                </label>
+                  <button
+                    type="button"
+                    disabled={previewingVoiceId !== null}
+                    onClick={() => void handlePreviewVoice(hostBVoice, FORMAT_META[format].defaultHostB)}
+                    title={`Audition ${FORMAT_META[format].defaultHostB}'s voice (${hostBVoice})`}
+                    className="p-1 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--accent)] disabled:opacity-45"
+                  >
+                    {previewingVoiceId === hostBVoice ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="w-3 h-3" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1515,7 +1625,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 ) : (
                   <Search className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span>Auto-Find Info (Book + Keywords)</span>
+                <span>Download Research &amp; Save Aside</span>
               </button>
 
               <div className="relative flex-1 min-w-[200px]">
@@ -1860,6 +1970,23 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
                 {/* Playback Transport Controls */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {!audioUrl && geminiApiKey?.trim() && !renderProgress && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRenderAudio(activeEpisode)}
+                      className="px-3.5 py-2 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold flex items-center gap-1.5"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        Render Real Studio Voices ({activeEpisode.hostAName}·{activeEpisode.hostAVoice}
+                        {FORMAT_META[activeEpisode.format].twoHost
+                          ? ` & ${activeEpisode.hostBName}·${activeEpisode.hostBVoice}`
+                          : ''}
+                        )
+                      </span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => handleSkip(-15)}
@@ -1872,7 +1999,11 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                     type="button"
                     onClick={togglePlay}
                     data-testid="podcast-play-btn"
-                    className="px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white font-semibold flex items-center gap-1.5"
+                    className={
+                      audioUrl || !geminiApiKey?.trim()
+                        ? 'px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white font-semibold flex items-center gap-1.5'
+                        : 'px-3 py-2 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-muted)] font-medium flex items-center gap-1.5'
+                    }
                   >
                     {isPlaying ? (
                       <Pause className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1883,8 +2014,8 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       {isPlaying
                         ? 'Pause'
                         : audioUrl
-                        ? 'Play Episode'
-                        : 'Play with Device Voice'}
+                        ? 'Play Studio Episode'
+                        : 'Browser TTS Preview'}
                     </span>
                   </button>
                   <button
@@ -2178,7 +2309,9 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                             className="w-full p-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--accent)] text-xs text-[var(--text-normal)] outline-none"
                           />
                         ) : (
-                          <p className="text-xs leading-relaxed text-[var(--text-normal)]">{turn.text}</p>
+                          <p className="text-xs leading-relaxed text-[var(--text-normal)]">
+                            {stripInlineVocalTags(turn.text)}
+                          </p>
                         )}
                       </div>
                     );

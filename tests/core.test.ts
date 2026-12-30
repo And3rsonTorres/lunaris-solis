@@ -25,6 +25,7 @@ import {
   validatePodcastScriptQuality,
 } from '@/lib/audio/podcastScriptService';
 import { extractBookKeywords } from '@/lib/audio/bookContextExtractor';
+import { getRecommendedVoicesForHosts, stripInlineVocalTags } from '@/lib/audio/podcastAudio';
 import type { Book, BookHighlight } from '@/types/book';
 
 const repoRoot = process.cwd();
@@ -296,6 +297,27 @@ test('Podcast script quality gate, speaker normalization & distinct host voice e
   assert.ok(kws.some((k) => k.source === 'title' && /Atomic Habits/i.test(k.term)));
   assert.ok(kws.some((k) => k.source === 'title' && /James Clear/i.test(k.term)));
   assert.ok(kws.some((k) => k.source === 'book' && /Habit Loop|Identity Change/i.test(k.term)));
+
+  assert.deepEqual(getRecommendedVoicesForHosts('Nora', 'Theo', true), {
+    voiceA: 'Sulafat',
+    voiceB: 'Charon',
+  });
+  assert.deepEqual(getRecommendedVoicesForHosts('Maya', 'Leo', true), {
+    voiceA: 'Sulafat',
+    voiceB: 'Orus',
+  });
+  assert.deepEqual(getRecommendedVoicesForHosts('Clara', 'Julian', true), {
+    voiceA: 'Aoede',
+    voiceB: 'Algenib',
+  });
+  assert.deepEqual(getRecommendedVoicesForHosts('Marcus', 'Alex', true), {
+    voiceA: 'Charon',
+    voiceB: 'Orus',
+  });
+  assert.equal(
+    stripInlineVocalTags('Wait... <short pause> that is <breath> huge! <laugh>'),
+    'Wait... that is huge!'
+  );
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

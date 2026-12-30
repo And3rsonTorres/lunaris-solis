@@ -195,6 +195,8 @@ export interface PodcastTurn {
   speaker: PodcastSpeakerRole;
   speakerName: string;
   text: string;
+  /** Optional turn-level vocal delivery cue for Gemini 3.8 TTS speech_metadata.style */
+  deliveryStyle?: string;
   /** Exact start offset in seconds when rendered to WAV */
   startTime?: number;
   /** Exact end offset in seconds when rendered to WAV */
