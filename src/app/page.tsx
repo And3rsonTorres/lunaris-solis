@@ -132,6 +132,9 @@ import {
   savePodcastEpisode as dbSavePodcastEpisode,
   savePodcastEpisodes as dbSavePodcastEpisodes,
   deletePodcastEpisode as dbDeletePodcastEpisode,
+  getTalkItOutSessions,
+  saveTalkItOutSessions,
+  mergeTalkItOutSessions,
   buildRssSyncState,
   applyMergedRssSyncState,
   defaultSettings
@@ -2482,6 +2485,7 @@ function ObsidianReaderWorkspace() {
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
       await syncHighlightsToTurso(client, allHighlights, passphrase);
       const localRssState = await buildRssSyncState();
+      const localTalkSessions = await getTalkItOutSessions();
       await syncWritingStateToTurso(
         client,
         {
@@ -2490,6 +2494,7 @@ function ObsidianReaderWorkspace() {
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
           podcasts: podcastEpisodesRef.current.map(({ hasLocalAudio: _h, ...rest }) => rest),
+          talkItOutSessions: localTalkSessions,
           rss: localRssState,
           tombstones: localTombstones,
         },
@@ -2555,6 +2560,7 @@ function ObsidianReaderWorkspace() {
         deletedBookIds: { ...localTombstones.deletedBookIds, ...(pulledWriting?.tombstones?.deletedBookIds || {}) },
         deletedHighlightIds: { ...localTombstones.deletedHighlightIds, ...(pulledWriting?.tombstones?.deletedHighlightIds || {}) },
         deletedPodcastIds: { ...(localTombstones.deletedPodcastIds || {}), ...(pulledWriting?.tombstones?.deletedPodcastIds || {}) },
+        deletedTalkSessionIds: { ...(localTombstones.deletedTalkSessionIds || {}), ...(pulledWriting?.tombstones?.deletedTalkSessionIds || {}) },
         deletedFeedIds: { ...(localTombstones.deletedFeedIds || {}), ...(pulledWriting?.tombstones?.deletedFeedIds || {}) },
       };
       await saveSyncTombstones(mergedTombstones);
@@ -2602,6 +2608,15 @@ function ObsidianReaderWorkspace() {
           await dbSavePodcastEpisodes(mergedPods);
           podcastEpisodesRef.current = mergedPods;
           setPodcastEpisodes(mergedPods);
+        }
+        if (pulledWriting.talkItOutSessions || pulledWriting.tombstones?.deletedTalkSessionIds) {
+          const localTalks = await getTalkItOutSessions();
+          const mergedTalks = mergeTalkItOutSessions(
+            localTalks,
+            pulledWriting.talkItOutSessions,
+            mergedTombstones.deletedTalkSessionIds || {}
+          );
+          await saveTalkItOutSessions(mergedTalks);
         }
         if (pulledWriting.rss || pulledWriting.tombstones?.deletedFeedIds) {
           const localRss = await buildRssSyncState();

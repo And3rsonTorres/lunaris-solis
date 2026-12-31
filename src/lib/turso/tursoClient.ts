@@ -3,7 +3,7 @@ import { VaultNote } from '@/types/vault';
 import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
-import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode, TalkItOutSession } from '@/types/writing';
 import { RssSyncState } from '@/types/rss';
 import { WisdomState } from '@/types/flashcard';
 import { NotificationPreferences } from '@/types/workspace';
@@ -178,6 +178,20 @@ export async function initTursoSchema(client: VaultClient): Promise<void> {
       version INTEGER NOT NULL DEFAULT 1,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (book_id, chunk_index)
+    );
+
+    CREATE TABLE IF NOT EXISTS encrypted_podcast_audio_chunks (
+      episode_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      total_chunks INTEGER NOT NULL,
+      mime_type TEXT NOT NULL,
+      total_size INTEGER NOT NULL,
+      ciphertext BLOB NOT NULL,
+      iv BLOB NOT NULL,
+      salt BLOB NOT NULL,
+      version INTEGER NOT NULL DEFAULT 2,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (episode_id, chunk_index)
     );
   `);
   // Idempotent migration for pre-v0.4.1 Turso databases lacking the version column
@@ -637,6 +651,183 @@ export async function deleteBookChunksFromTurso(client: VaultClient, bookId: str
   }
 }
 
+/**
+ * Streams a rendered podcast WAV Blob in 512KB AES-256-GCM encrypted chunks (with AAD) to Turso.
+ * Resumable and idempotent across Lunaris & Solis devices.
+ */
+export async function uploadEncryptedPodcastAudioToTurso(
+  client: VaultClient,
+  episodeId: string,
+  blob: Blob,
+  passphrase: string,
+  options: EncryptedUploadOptions = {}
+): Promise<{ totalChunks: number; skippedChunks: number; aborted: boolean }> {
+  if (isManagedClient(client)) {
+    throw new Error('Configure your personal Turso URL, Auth Token, and Encryption Passphrase in Settings to upload audio.');
+  }
+  await initTursoSchema(client);
+
+  const totalSize = blob.size;
+  const totalChunks = Math.max(1, Math.ceil(totalSize / BOOK_CHUNK_SIZE));
+  const mimeType = blob.type || 'audio/wav';
+
+  const existingRows = (
+    await client.execute({
+      sql: 'SELECT chunk_index, total_chunks, total_size, salt FROM encrypted_podcast_audio_chunks WHERE episode_id = ?',
+      args: [episodeId],
+    })
+  ).rows;
+
+  const uploadedIndices = new Set<number>();
+  let salt: Uint8Array | null = null;
+  let needsReset = false;
+
+  for (const row of existingRows) {
+    if (Number(row.total_chunks) !== totalChunks || Number(row.total_size) !== totalSize) {
+      needsReset = true;
+      break;
+    }
+    uploadedIndices.add(Number(row.chunk_index));
+    if (!salt && row.salt) {
+      salt = toUint8Array(row.salt);
+    }
+  }
+
+  if (needsReset) {
+    await client.execute({
+      sql: 'DELETE FROM encrypted_podcast_audio_chunks WHERE episode_id = ?',
+      args: [episodeId],
+    });
+    uploadedIndices.clear();
+    salt = null;
+  }
+
+  if (!salt) {
+    salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  }
+
+  let completed = uploadedIndices.size;
+  const skippedChunks = completed;
+  options.onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)), completed, totalChunks);
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    if (options.signal?.aborted) {
+      return { totalChunks, skippedChunks, aborted: true };
+    }
+    if (uploadedIndices.has(chunkIndex)) continue;
+
+    const start = chunkIndex * BOOK_CHUNK_SIZE;
+    const end = Math.min(totalSize, start + BOOK_CHUNK_SIZE);
+    const chunkBuffer = await blob.slice(start, end).arrayBuffer();
+    const aad = `podcast:${episodeId}:${chunkIndex}:${totalChunks}`;
+
+    const encrypted = await workerEncryptChunk(chunkBuffer, passphrase, salt, aad, 2);
+    if (options.signal?.aborted) {
+      return { totalChunks, skippedChunks, aborted: true };
+    }
+
+    await client.execute({
+      sql: `
+        INSERT INTO encrypted_podcast_audio_chunks
+          (episode_id, chunk_index, total_chunks, mime_type, total_size, ciphertext, iv, salt, version, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(episode_id, chunk_index) DO UPDATE SET
+          total_chunks = excluded.total_chunks,
+          mime_type = excluded.mime_type,
+          total_size = excluded.total_size,
+          ciphertext = excluded.ciphertext,
+          iv = excluded.iv,
+          salt = excluded.salt,
+          version = excluded.version,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        episodeId,
+        chunkIndex,
+        totalChunks,
+        mimeType,
+        totalSize,
+        encrypted.ciphertext,
+        encrypted.iv,
+        encrypted.salt,
+        encrypted.version || 2,
+        Date.now(),
+      ],
+    });
+
+    completed++;
+    options.onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)), completed, totalChunks);
+  }
+
+  return { totalChunks, skippedChunks, aborted: false };
+}
+
+/**
+ * Downloads and decrypts a podcast episode's WAV Blob from Turso on demand.
+ */
+export async function downloadEncryptedPodcastAudioFromTurso(
+  client: VaultClient,
+  episodeId: string,
+  passphrase: string,
+  onProgress?: (percent: number, downloadedChunks: number, totalChunks: number) => void,
+  signal?: AbortSignal
+): Promise<Blob | null> {
+  if (isManagedClient(client)) return null;
+  await initTursoSchema(client);
+
+  const metaRes = await client.execute({
+    sql: 'SELECT COUNT(*) AS cnt, MAX(total_chunks) AS total, MAX(mime_type) AS mime FROM encrypted_podcast_audio_chunks WHERE episode_id = ?',
+    args: [episodeId],
+  });
+  const row = metaRes.rows[0];
+  const count = Number(row?.cnt || 0);
+  const totalChunks = Number(row?.total || 0);
+  const mimeType = (row?.mime as string) || 'audio/wav';
+
+  if (count === 0 || totalChunks === 0 || count < totalChunks) {
+    return null;
+  }
+
+  const decryptedParts: ArrayBuffer[] = [];
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    if (signal?.aborted) return null;
+
+    const chunkRes = await client.execute({
+      sql: 'SELECT ciphertext, iv, salt, version FROM encrypted_podcast_audio_chunks WHERE episode_id = ? AND chunk_index = ?',
+      args: [episodeId, chunkIndex],
+    });
+    if (chunkRes.rows.length === 0) {
+      throw new Error(`Missing encrypted podcast audio chunk ${chunkIndex}/${totalChunks}`);
+    }
+    const cRow = chunkRes.rows[0];
+    const aad = `podcast:${episodeId}:${chunkIndex}:${totalChunks}`;
+    const plainBuffer = await workerDecryptChunk(
+      toUint8Array(cRow.ciphertext),
+      toUint8Array(cRow.iv),
+      toUint8Array(cRow.salt),
+      passphrase,
+      aad,
+      Number(cRow.version) || 2
+    );
+    decryptedParts.push(plainBuffer);
+    onProgress?.(Math.min(100, Math.round(((chunkIndex + 1) / totalChunks) * 100)), chunkIndex + 1, totalChunks);
+  }
+
+  return new Blob(decryptedParts, { type: mimeType });
+}
+
+export async function deletePodcastAudioChunksFromTurso(client: VaultClient, episodeId: string): Promise<void> {
+  if (isManagedClient(client)) return;
+  try {
+    await client.execute({
+      sql: 'DELETE FROM encrypted_podcast_audio_chunks WHERE episode_id = ?',
+      args: [episodeId],
+    });
+  } catch (err) {
+    console.warn('Failed to delete encrypted podcast audio chunks from Turso:', err);
+  }
+}
+
 // Habits Sync
 export async function syncHabitsToTurso(
   client: VaultClient,
@@ -826,11 +1017,13 @@ export interface EncryptedWritingStateBundle {
   wisdom?: WisdomState;
   notifications?: NotificationPreferences;
   podcasts?: PodcastEpisode[];
+  talkItOutSessions?: TalkItOutSession[];
   rss?: RssSyncState;
   tombstones?: {
     deletedBookIds: Record<string, number>;
     deletedHighlightIds: Record<string, number>;
     deletedPodcastIds?: Record<string, number>;
+    deletedTalkSessionIds?: Record<string, number>;
     deletedFeedIds?: Record<string, number>;
   };
 }

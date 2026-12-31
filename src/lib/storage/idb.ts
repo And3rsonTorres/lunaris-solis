@@ -4,7 +4,7 @@ import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings, normalizeWorkspaceTheme } from '@/types/workspace';
 import { Flashcard, WisdomState } from '@/types/flashcard';
-import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode, TalkItOutSession } from '@/types/writing';
 import {
   DEFAULT_RSS_PREFERENCES,
   RssEpisodeItem,
@@ -41,6 +41,7 @@ const KEYS = {
   SYNC_TOMBSTONES: 'obsidian_sync_tombstones',
   PODCAST_EPISODES: 'obsidian_solis_podcasts',
   PODCAST_AUDIO_PREFIX: 'obsidian_podcast_audio_',
+  TALK_IT_OUT_SESSIONS: 'obsidian_talk_it_out_sessions',
   RSS_FEEDS: 'obsidian_rss_feeds',
   RSS_EPISODES_PREFIX: 'obsidian_rss_episodes_',
   RSS_AUDIO_PREFIX: 'obsidian_rss_audio_',
@@ -48,6 +49,8 @@ const KEYS = {
 };
 
 const LAST_OPENED_BOOK_LS_KEY = 'lunaris_last_opened_book_v1';
+const PODCAST_LS_BACKUP_KEY = 'lunaris_solis_podcasts_backup_v1';
+const TALK_IT_OUT_LS_BACKUP_KEY = 'lunaris_solis_talk_it_out_backup_v1';
 
 export interface LastOpenedBookRecord {
   bookId: string;
@@ -518,6 +521,7 @@ export interface SyncTombstones {
   deletedBookIds: Record<string, number>;
   deletedHighlightIds: Record<string, number>;
   deletedPodcastIds?: Record<string, number>;
+  deletedTalkSessionIds?: Record<string, number>;
   deletedFeedIds?: Record<string, number>;
 }
 
@@ -527,6 +531,7 @@ export async function getSyncTombstones(): Promise<SyncTombstones> {
     deletedBookIds: stored?.deletedBookIds ? { ...stored.deletedBookIds } : {},
     deletedHighlightIds: stored?.deletedHighlightIds ? { ...stored.deletedHighlightIds } : {},
     deletedPodcastIds: stored?.deletedPodcastIds ? { ...stored.deletedPodcastIds } : {},
+    deletedTalkSessionIds: stored?.deletedTalkSessionIds ? { ...stored.deletedTalkSessionIds } : {},
     deletedFeedIds: stored?.deletedFeedIds ? { ...stored.deletedFeedIds } : {},
   };
 }
@@ -553,6 +558,12 @@ export async function recordPodcastDeletionTombstone(episodeId: string): Promise
   await saveSyncTombstones(current);
 }
 
+export async function recordTalkSessionDeletionTombstone(sessionId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  current.deletedTalkSessionIds = { ...(current.deletedTalkSessionIds || {}), [sessionId]: Date.now() };
+  await saveSyncTombstones(current);
+}
+
 export async function recordFeedDeletionTombstone(feedId: string): Promise<void> {
   const current = await getSyncTombstones();
   current.deletedFeedIds = { ...(current.deletedFeedIds || {}), [feedId]: Date.now() };
@@ -575,9 +586,37 @@ export async function clearHighlightDeletionTombstone(highlightId: string): Prom
   }
 }
 
+function readLocalStorageArray<T>(key: string): T[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalStorageArray<T>(key: string, items: T[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(items));
+  } catch {
+    // Non-fatal localStorage quota overflow — IndexedDB holds full payload
+  }
+}
+
 // Solis & Lunaris Podcast Episodes + Local WAV Audio Blobs
 export async function getPodcastEpisodes(): Promise<PodcastEpisode[]> {
-  const stored = await get<PodcastEpisode[]>(KEYS.PODCAST_EPISODES);
+  let stored = await get<PodcastEpisode[]>(KEYS.PODCAST_EPISODES);
+  if (!Array.isArray(stored) || stored.length === 0) {
+    const backup = readLocalStorageArray<PodcastEpisode>(PODCAST_LS_BACKUP_KEY);
+    if (backup.length > 0) {
+      stored = backup;
+      await set(KEYS.PODCAST_EPISODES, backup).catch(() => {});
+    }
+  }
   if (!Array.isArray(stored)) return [];
   const allKeys = new Set((await keys()).map((k) => String(k)));
   return stored
@@ -591,6 +630,8 @@ export async function getPodcastEpisodes(): Promise<PodcastEpisode[]> {
 export async function savePodcastEpisodes(episodes: PodcastEpisode[]): Promise<void> {
   const stripped = episodes.map(({ hasLocalAudio: _h, ...rest }) => rest);
   await set(KEYS.PODCAST_EPISODES, stripped);
+  // Mirror latest 25 episode scripts/metadata into localStorage for instant crash resilience on both Lunaris & Solis
+  writeLocalStorageArray(PODCAST_LS_BACKUP_KEY, stripped.slice(0, 25));
 }
 
 export async function savePodcastEpisode(episode: PodcastEpisode): Promise<PodcastEpisode[]> {
@@ -632,6 +673,71 @@ export async function getPodcastAudioBlob(episodeId: string): Promise<Blob | und
 export async function hasPodcastAudioBlob(episodeId: string): Promise<boolean> {
   const allKeys = await keys();
   return allKeys.includes(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`);
+}
+
+// Solis "Talk It Out" Live Interviewer Sessions (Text-Only Transcript + Golden Lines + Off-Ramp)
+export async function getTalkItOutSessions(): Promise<TalkItOutSession[]> {
+  let stored = await get<TalkItOutSession[]>(KEYS.TALK_IT_OUT_SESSIONS);
+  if (!Array.isArray(stored) || stored.length === 0) {
+    const backup = readLocalStorageArray<TalkItOutSession>(TALK_IT_OUT_LS_BACKUP_KEY);
+    if (backup.length > 0) {
+      stored = backup;
+      await set(KEYS.TALK_IT_OUT_SESSIONS, backup).catch(() => {});
+    }
+  }
+  if (!Array.isArray(stored)) return [];
+  return [...stored].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+export async function saveTalkItOutSessions(sessions: TalkItOutSession[]): Promise<void> {
+  const sorted = [...sessions].sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+  );
+  await set(KEYS.TALK_IT_OUT_SESSIONS, sorted);
+  writeLocalStorageArray(TALK_IT_OUT_LS_BACKUP_KEY, sorted.slice(0, 30));
+}
+
+export async function saveTalkItOutSession(session: TalkItOutSession): Promise<TalkItOutSession[]> {
+  const stamped: TalkItOutSession = {
+    ...session,
+    updatedAt: Math.max(Date.now(), session.updatedAt || 0),
+  };
+  const existing = await getTalkItOutSessions();
+  const next = [stamped, ...existing.filter((s) => s.id !== stamped.id)];
+  await saveTalkItOutSessions(next);
+  return next.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+export async function deleteTalkItOutSession(sessionId: string): Promise<TalkItOutSession[]> {
+  const existing = await getTalkItOutSessions();
+  const next = existing.filter((s) => s.id !== sessionId);
+  await saveTalkItOutSessions(next);
+  await recordTalkSessionDeletionTombstone(sessionId);
+  return next;
+}
+
+export function mergeTalkItOutSessions(
+  local: TalkItOutSession[],
+  remote: TalkItOutSession[] | undefined,
+  deletedIds: Record<string, number> = {}
+): TalkItOutSession[] {
+  const map = new Map<string, TalkItOutSession>();
+  for (const s of [...(remote || []), ...local]) {
+    const delTs = deletedIds[s.id] || 0;
+    const sTs = s.updatedAt || s.createdAt || 0;
+    if (delTs > sTs) continue;
+    const prev = map.get(s.id);
+    if (!prev || sTs >= (prev.updatedAt || prev.createdAt || 0)) {
+      map.set(s.id, {
+        ...s,
+        cloudSynced: Boolean(prev?.cloudSynced || s.cloudSynced),
+        cloudSyncedAt: Math.max(prev?.cloudSyncedAt || 0, s.cloudSyncedAt || 0) || undefined,
+      });
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+  );
 }
 
 // RSS Podcast & Website Feeds + Offline Cached Episodes & Audio Blobs (v0.7.0)

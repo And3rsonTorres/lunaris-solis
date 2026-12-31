@@ -29,6 +29,9 @@ import {
   ExternalLink,
   Search,
   Tag,
+  CloudUpload,
+  HardDrive,
+  Mic,
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import {
@@ -37,6 +40,7 @@ import {
   PodcastFormat,
   PodcastLength,
   PodcastTurn,
+  TalkItOutGateState,
   WritingEntry,
 } from '@/types/writing';
 import {
@@ -57,6 +61,7 @@ import {
   downloadAndSaveWebResearch,
   extractBookContextForPodcast,
   extractBookKeywords,
+  extractDraftKeywords,
   fetchExternalArticleForPodcast,
   hydrateBookFromLocalFile,
   hydrateBookFromTurso,
@@ -73,7 +78,14 @@ import {
   synthesizePodcastWav,
 } from '@/lib/audio/podcastAudio';
 import { getPodcastAudioBlob, savePodcastAudioBlob } from '@/lib/storage/idb';
+import {
+  TursoUploadProgress,
+  pullPodcastAudioFromTurso,
+  uploadPodcastEpisodeToTurso,
+} from '@/lib/audio/podcastTursoSync';
+import { countDraftWords, loadTalkItOutGateState } from '@/lib/writing/talkItOutGate';
 import { SolisReflectionPayload } from '@/lib/appLinks';
+import { TalkItOutPanel } from '@/components/writing/TalkItOutPanel';
 import { RssFeedsPanel } from './RssFeedsPanel';
 
 export interface PodcastSeedRequest {
@@ -100,6 +112,9 @@ interface PodcastStudioViewProps {
   seedRequest?: PodcastSeedRequest | null;
   /** Solis: start a follow-up draft from a selected prompt */
   onStartFollowUpDraft?: (title: string, promptText: string) => void;
+  /** Solis: shared Write-to-Unlock gate & direct insert callback for Talk It Out tab */
+  talkItOutGate?: TalkItOutGateState;
+  onTalkItOutGateChange?: (next: TalkItOutGateState) => void;
   /** Lunaris: open a reflection in Solis from a briefing */
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
   /** Optional: save an RSS episode / briefing as an Obsidian Vault note */
@@ -137,12 +152,23 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   geminiApiKey,
   seedRequest,
   onStartFollowUpDraft,
+  talkItOutGate,
+  onTalkItOutGateChange,
   onReflectInSolis,
   onSaveToVault,
   onActivePlaybackChange,
 }) => {
   const isSolis = appOrigin === 'solis';
-  const [studioTab, setStudioTab] = useState<'studio' | 'feeds'>('studio');
+  const [studioTab, setStudioTab] = useState<'studio' | 'talk' | 'feeds'>('studio');
+  const [localGateState, setLocalGateState] = useState<TalkItOutGateState>(() => loadTalkItOutGateState());
+  const effectiveGateState = talkItOutGate || localGateState;
+  const handleEffectiveGateChange = (next: TalkItOutGateState) => {
+    setLocalGateState(next);
+    onTalkItOutGateChange?.(next);
+  };
+  const [tursoUploadProgress, setTursoUploadProgress] = useState<TursoUploadProgress | null>(null);
+  const [pullingAudioId, setPullingAudioId] = useState<string | null>(null);
+  const [pullAudioPercent, setPullAudioPercent] = useState<number>(0);
   const [rssUnreadCount, setRssUnreadCount] = useState<number>(0);
   const availableFormats: PodcastFormat[] = isSolis
     ? ['deep-dive', 'solo-essay', 'socratic']
@@ -661,11 +687,47 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
     };
   }, [primarySelectedBook]);
 
+  const solisSelectedDrafts = useMemo(() => {
+    if (!isSolis) return [];
+    const list: Array<{ id: string; title: string; content: string }> = [];
+    if (activeSeedDraft && includeSeedDraft) {
+      list.push(activeSeedDraft);
+    }
+    for (const id of selectedEntryIds) {
+      const entry = writingEntries.find((e) => e.id === id);
+      if (entry && !list.some((d) => d.id === entry.id)) {
+        list.push({ id: entry.id, title: entry.title || 'Untitled Reflection', content: entry.content || '' });
+      }
+    }
+    if (list.length === 0 && writingEntries[0]) {
+      list.push({
+        id: writingEntries[0].id,
+        title: writingEntries[0].title || 'Untitled Reflection',
+        content: writingEntries[0].content || '',
+      });
+    }
+    return list;
+  }, [isSolis, activeSeedDraft, includeSeedDraft, selectedEntryIds, writingEntries]);
+
+  const solisTotalWords = useMemo(() => {
+    if (!isSolis) return 0;
+    const draftWords = solisSelectedDrafts.reduce((acc, d) => acc + countDraftWords(d.content), 0);
+    const hlWords = highlights
+      .filter((h) => selectedHighlightIds.includes(h.id))
+      .reduce((acc, h) => acc + countDraftWords(h.text), 0);
+    return draftWords + hlWords;
+  }, [isSolis, solisSelectedDrafts, highlights, selectedHighlightIds]);
+
   const keywordCandidates = useMemo<BookKeywordCandidate[]>(() => {
-    if (!primarySelectedBook) return [];
-    const prose =
-      dbProseForKeywords?.bookId === primarySelectedBook.id ? dbProseForKeywords.text : undefined;
-    const base = extractBookKeywords(primarySelectedBook, prose, primaryBookHighlights);
+    const base = isSolis
+      ? extractDraftKeywords(solisSelectedDrafts)
+      : primarySelectedBook
+        ? extractBookKeywords(
+            primarySelectedBook,
+            dbProseForKeywords?.bookId === primarySelectedBook.id ? dbProseForKeywords.text : undefined,
+            primaryBookHighlights
+          )
+        : [];
     const seen = new Set(base.map((k) => k.term.toLowerCase()));
     const merged = [...base];
     for (const custom of customKeywordList) {
@@ -675,23 +737,30 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       }
     }
     return merged;
-  }, [primarySelectedBook, dbProseForKeywords, primaryBookHighlights, customKeywordList]);
+  }, [isSolis, solisSelectedDrafts, primarySelectedBook, dbProseForKeywords, primaryBookHighlights, customKeywordList]);
 
-  // Reset default selected title keywords cleanly during render when switching primary book (React 19 pattern)
-  const [prevKeywordBookId, setPrevKeywordBookId] = useState<string | null>(null);
-  const currentPrimaryBookId = primarySelectedBook?.id || null;
-  if (currentPrimaryBookId !== prevKeywordBookId) {
-    setPrevKeywordBookId(currentPrimaryBookId);
-    const defaultKws = primarySelectedBook
-      ? extractBookKeywords(primarySelectedBook, undefined, primaryBookHighlights)
-          .filter((k) => k.source === 'title')
-          .slice(0, 2)
+  // Reset default selected keywords & cached research cleanly during render when switching primary source (React 19 pattern)
+  const [prevKeywordSourceId, setPrevKeywordSourceId] = useState<string | null>(null);
+  const currentKeywordSourceId = isSolis
+    ? solisSelectedDrafts.map((d) => `${d.id}:${d.content.length}`).join('|') || null
+    : primarySelectedBook?.id || null;
+  if (currentKeywordSourceId !== prevKeywordSourceId) {
+    setPrevKeywordSourceId(currentKeywordSourceId);
+    const defaultKws = isSolis
+      ? extractDraftKeywords(solisSelectedDrafts)
+          .slice(0, 3)
           .map((k) => k.term)
-      : [];
+      : primarySelectedBook
+        ? extractBookKeywords(primarySelectedBook, undefined, primaryBookHighlights)
+            .filter((k) => k.source === 'title')
+            .slice(0, 2)
+            .map((k) => k.term)
+        : [];
     setSelectedKeywords(defaultKws);
-    const cachedAside = primarySelectedBook
-      ? loadCachedResearchAside(primarySelectedBook.title, defaultKws)
-      : [];
+    const cacheTitle = isSolis
+      ? solisSelectedDrafts[0]?.title || defaultKws[0] || ''
+      : primarySelectedBook?.title || '';
+    const cachedAside = cacheTitle ? loadCachedResearchAside(cacheTitle, defaultKws) : [];
     setExternalArticles((prev) => {
       const manualOnly = prev.filter(
         (a) => !a.id.startsWith('ext-auto-') && !a.id.startsWith('ext-web-')
@@ -731,6 +800,49 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       setErrorMessage(err instanceof Error ? err.message : 'Voice preview failed.');
     } finally {
       setPreviewingVoiceId(null);
+    }
+  };
+
+  const handleUploadEpisodeToTurso = async (ep: PodcastEpisode) => {
+    setErrorMessage(null);
+    setTursoUploadProgress({ phase: 'connecting', percent: 5, message: 'Preparing Turso upload…' });
+    try {
+      const res = await uploadPodcastEpisodeToTurso(ep, (p) => setTursoUploadProgress(p));
+      await onSaveEpisode(res.episode);
+      setStatusMessage(
+        res.uploadedAudio
+          ? `Uploaded "${res.episode.title}" + encrypted .wav audio to your Turso vault!`
+          : `Uploaded "${res.episode.title}" script & show notes to your Turso vault!`
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Upload to Turso failed.');
+    } finally {
+      setTimeout(() => setTursoUploadProgress(null), 900);
+    }
+  };
+
+  const handlePullEpisodeAudio = async (ep: PodcastEpisode) => {
+    setErrorMessage(null);
+    setPullingAudioId(ep.id);
+    setPullAudioPercent(0);
+    try {
+      const blob = await pullPodcastAudioFromTurso(ep.id, (pct) => setPullAudioPercent(pct));
+      if (!blob) {
+        setErrorMessage('No encrypted .wav audio found in Turso for this episode yet.');
+        return;
+      }
+      const nextUrl = URL.createObjectURL(blob);
+      setAudioUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+      setPlaybackMode('wav');
+      await onSaveEpisode({ ...ep, hasLocalAudio: true, cloudAudioSynced: true });
+      setStatusMessage(`Downloaded & saved "${ep.title}" studio .wav locally from Turso!`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not pull audio from Turso.');
+    } finally {
+      setPullingAudioId(null);
     }
   };
 
@@ -1001,6 +1113,23 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
               <Sparkles className="w-3 h-3" aria-hidden="true" />
               <span>AI Studio</span>
             </button>
+            {isSolis && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioTab === 'talk'}
+                data-testid="podcast-tab-talk"
+                onClick={() => setStudioTab('talk')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  studioTab === 'talk'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                }`}
+              >
+                <Mic className="w-3 h-3" aria-hidden="true" />
+                <span>Talk It Out</span>
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -1048,6 +1177,27 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Solis "Talk It Out" 1-on-1 Live Curious Interviewer Tab */}
+      {isSolis && studioTab === 'talk' && (
+        <TalkItOutPanel
+          draftId={solisSelectedDrafts[0]?.id}
+          draftTitle={solisSelectedDrafts[0]?.title || 'Untitled Reflection'}
+          draftText={solisSelectedDrafts[0]?.content || ''}
+          writingEntries={writingEntries}
+          highlights={highlights}
+          savedResearch={externalArticles}
+          geminiApiKey={geminiApiKey}
+          gateState={effectiveGateState}
+          onGateChange={handleEffectiveGateChange}
+          onInsertIntoDraft={(text) => {
+            if (onStartFollowUpDraft) {
+              const baseTitle = solisSelectedDrafts[0]?.title || 'Talk It Out Reflection';
+              onStartFollowUpDraft(baseTitle, text.trim());
+            }
+          }}
+        />
+      )}
 
       {/* External RSS Podcast & Website Feeds Panel (kept mounted so audio persists in Mini-Player) */}
       <div className={studioTab === 'feeds' ? 'flex-1 min-h-[600px]' : 'hidden'}>
@@ -1329,6 +1479,58 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                   </span>
                 )}
               </div>
+
+              {/* Solis Source Depth Meter & Thin-Draft Spark Guardrail */}
+              {solisSelectedDrafts.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[var(--text-normal)]">
+                      Source Depth: {solisTotalWords} words
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                        solisTotalWords < 45
+                          ? 'bg-amber-950/50 text-amber-300 border-amber-700/45'
+                          : solisTotalWords < 140
+                            ? 'bg-sky-950/50 text-sky-300 border-sky-700/45'
+                            : 'bg-emerald-950/50 text-emerald-300 border-emerald-700/45'
+                      }`}
+                    >
+                      {solisTotalWords < 45
+                        ? 'Seed Spark (<45w) · Spark Mode Active'
+                        : solisTotalWords < 140
+                          ? 'Compact Note · Sweet spot for 3–5m'
+                          : 'Rich Draft · Ready for any length'}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-[var(--bg-primary)] overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        solisTotalWords < 45
+                          ? 'bg-amber-400'
+                          : solisTotalWords < 140
+                            ? 'bg-sky-400'
+                            : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${Math.max(8, Math.min(100, Math.round((solisTotalWords / 180) * 100)))}%` }}
+                    />
+                  </div>
+                  {solisTotalWords < 120 && length === 'deep' && externalArticles.length === 0 ? (
+                    <div className="flex items-start gap-1.5 text-[11px] text-amber-200 pt-0.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        Deep (~10 min) on a {solisTotalWords}-word spark works much better if you click <strong>Download Research &amp; Save Aside</strong> below (or switch to Short ~3m) so hosts expand with outside studies rather than fluff.
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-[var(--text-faint)]">
+                      {solisTotalWords < 120
+                        ? 'Spark Expansion Mode is active — hosts treat your short note as a live hypothesis, steelman it, stress-test counter-examples, and give you next-paragraph hooks.'
+                        : 'Strong draft density — pair with Stage-1 saved research or Talk It Out to stress-test your argument.'}
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -1486,13 +1688,17 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
             </>
           )}
 
-          {/* Selectable Book-Name & Book-Content Keywords (Steers Both Script & Auto-Research) */}
-          {!isSolis && (keywordCandidates.length > 0 || primarySelectedBook) && (
+          {/* Selectable Book-Name / Draft-Body Concept Keywords (Steers Both Script & Stage-1 Research) */}
+          {(keywordCandidates.length > 0 || primarySelectedBook || isSolis) && (
             <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-[var(--text-normal)] flex items-center gap-1.5">
                   <Tag className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                  <span>Book Name &amp; Topic Keywords (Select Focus Angles)</span>
+                  <span>
+                    {isSolis
+                      ? 'Draft Concept Chips (Steers Stage-1 Research & Expansion Angles)'
+                      : 'Book Name & Topic Keywords (Select Focus Angles)'}
+                  </span>
                 </span>
                 <span className="text-[10px] text-[var(--text-faint)]">
                   {selectedKeywords.length} selected (up to 8)
@@ -1509,9 +1715,13 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       onClick={() => handleToggleKeyword(kw.term)}
                       title={
                         kw.source === 'title'
-                          ? 'Extracted from the book name/author — click to focus & research'
+                          ? isSolis
+                            ? 'Extracted from your draft title — click to focus & research'
+                            : 'Extracted from the book name/author — click to focus & research'
                           : kw.source === 'book'
-                            ? 'Extracted from your local DB book text — click to focus & research'
+                            ? isSolis
+                              ? 'Extracted from your draft text, [[wikilinks]], or #tags'
+                              : 'Extracted from your local DB book text — click to focus & research'
                             : 'Custom focus keyword'
                       }
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium transition-colors ${
@@ -1522,7 +1732,15 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                     >
                       <span>{kw.term}</span>
                       <span className="text-[8px] font-mono uppercase opacity-65">
-                        {kw.source === 'title' ? 'name' : kw.source === 'book' ? 'book' : 'custom'}
+                        {kw.source === 'title'
+                          ? isSolis
+                            ? 'title'
+                            : 'name'
+                          : kw.source === 'book'
+                            ? isSolis
+                              ? 'draft'
+                              : 'book'
+                            : 'custom'}
                       </span>
                     </button>
                   );
@@ -1540,7 +1758,11 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       handleAddCustomKeyword();
                     }
                   }}
-                  placeholder="Add your own focus keyword or angle from the book…"
+                  placeholder={
+                    isSolis
+                      ? 'Add your own concept or research angle for this draft…'
+                      : 'Add your own focus keyword or angle from the book…'
+                  }
                   className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-normal)] placeholder:text-[var(--text-faint)]"
                 />
                 <button
@@ -1563,26 +1785,26 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 <span>External Sources &amp; Auto-Research</span>
               </span>
               <div className="flex flex-wrap items-center gap-3">
-                {!isSolis && (
-                  <label
-                    className={`flex items-center gap-1.5 text-[11px] ${
-                      format === 'previously-on' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-                    }`}
-                    title={
-                      format === 'previously-on'
-                        ? 'Disabled on Spoiler-Free "Previously On…" to prevent spoilers.'
-                        : 'Automatically look up background reference articles for the book name and selected keywords.'
-                    }
-                  >
-                    <input
-                      type="checkbox"
-                      disabled={format === 'previously-on'}
-                      checked={autoResearchOnGenerate && format !== 'previously-on'}
-                      onChange={(e) => setAutoResearchOnGenerate(e.target.checked)}
-                    />
-                    <span className="text-[var(--text-muted)]">Auto-lookup book &amp; keywords</span>
-                  </label>
-                )}
+                <label
+                  className={`flex items-center gap-1.5 text-[11px] ${
+                    format === 'previously-on' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
+                  title={
+                    format === 'previously-on'
+                      ? 'Disabled on Spoiler-Free "Previously On…" to prevent spoilers.'
+                      : 'Automatically download & save background reference research for your title and selected concept keywords before generating.'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    disabled={format === 'previously-on'}
+                    checked={autoResearchOnGenerate && format !== 'previously-on'}
+                    onChange={(e) => setAutoResearchOnGenerate(e.target.checked)}
+                  />
+                  <span className="text-[var(--text-muted)]">
+                    {isSolis ? 'Auto-lookup concepts' : 'Auto-lookup book & keywords'}
+                  </span>
+                </label>
                 <label
                   className={`flex items-center gap-1.5 text-[11px] ${
                     !geminiApiKey?.trim() || format === 'previously-on'
@@ -1890,6 +2112,13 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                           Browser Preview Voice · Render .wav for Gemini Studio Voices
                         </span>
                       )}
+                      <span
+                        title="Saved automatically to this device's IndexedDB & localStorage"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-faint)] text-[10px] font-medium"
+                      >
+                        <HardDrive className="w-3 h-3" aria-hidden="true" />
+                        <span>{audioUrl ? 'Saved Locally (Script + .wav)' : 'Saved Locally'}</span>
+                      </span>
                       {activeEpisode.showNotes.spoilerCapLabel && (
                         <span
                           data-testid="spoiler-free-badge"
@@ -1902,7 +2131,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Export & Render Actions */}
+                  {/* Export, Render & Turso Sync Actions */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {renderProgress ? (
                       <button
@@ -1929,6 +2158,53 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       </button>
                     )}
 
+                    {/* 1-Click Upload Episode (+ Encrypted .wav if rendered) to BYOK Turso */}
+                    <button
+                      type="button"
+                      data-testid="upload-episode-turso-btn"
+                      disabled={Boolean(tursoUploadProgress)}
+                      onClick={() => void handleUploadEpisodeToTurso(activeEpisode)}
+                      title="Encrypt and upload this episode script & rendered .wav audio to your personal Turso DB"
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/45 text-sky-200 font-medium text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {tursoUploadProgress ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : activeEpisode.cloudAudioSynced ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                      ) : (
+                        <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {tursoUploadProgress
+                          ? `Uploading ${tursoUploadProgress.percent}%`
+                          : activeEpisode.cloudAudioSynced
+                            ? 'Uploaded to Turso'
+                            : 'Upload to Turso'}
+                      </span>
+                    </button>
+
+                    {/* Pull Encrypted .wav from Turso on another Lunaris/Solis device */}
+                    {!audioUrl && activeEpisode.cloudAudioSynced && (
+                      <button
+                        type="button"
+                        disabled={pullingAudioId === activeEpisode.id}
+                        onClick={() => void handlePullEpisodeAudio(activeEpisode)}
+                        title="Download and decrypt the rendered .wav audio from your Turso DB into local storage"
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/45 text-emerald-200 font-medium text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {pullingAudioId === activeEpisode.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {pullingAudioId === activeEpisode.id
+                            ? `Pulling ${pullAudioPercent}%`
+                            : 'Pull Audio from Turso'}
+                        </span>
+                      </button>
+                    )}
+
                     {audioUrl && (
                       <button
                         type="button"
@@ -1950,6 +2226,21 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Live Turso Upload Progress Bar */}
+                {tursoUploadProgress && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-sky-200">
+                      <span>{tursoUploadProgress.message}</span>
+                      <span className="font-mono">{tursoUploadProgress.percent}%</span>
+                    </div>
+                    <progress
+                      value={tursoUploadProgress.percent}
+                      max={100}
+                      className="w-full h-1.5 rounded-full overflow-clip accent-sky-400"
+                    />
+                  </div>
+                )}
 
                 {/* Live TTS Rendering Progress Bar */}
                 {renderProgress && (

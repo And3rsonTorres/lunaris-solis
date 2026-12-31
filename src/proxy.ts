@@ -17,7 +17,7 @@ export function proxy(request: NextRequest) {
     "font-src 'self' data:",
     "media-src 'self' blob: data: https:",
     "worker-src 'self' blob:",
-    "connect-src 'self' blob: https://*.turso.io wss://*.turso.io https://openlibrary.org https://covers.openlibrary.org https://itunes.apple.com https://generativelanguage.googleapis.com",
+    "connect-src 'self' blob: https://*.turso.io wss://*.turso.io https://openlibrary.org https://covers.openlibrary.org https://itunes.apple.com https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

@@ -622,6 +622,125 @@ export function extractBookKeywords(
   return results.slice(0, 18);
 }
 
+const GENERIC_DRAFT_TITLES = new Set([
+  'untitled',
+  'untitled reflection',
+  'untitled draft',
+  'morning notes',
+  'morning thoughts',
+  'daily note',
+  'reflection',
+  'quick note',
+  'notes',
+  'draft',
+]);
+
+/**
+ * Extracts crisp concept chips from Solis draft titles, body text, [[wikilinks]], and #tags
+ * so even a 25-word spark steers Stage-1 research & podcast angles accurately.
+ */
+export function extractDraftKeywords(
+  drafts: Array<{ title?: string; content?: string }>
+): BookKeywordCandidate[] {
+  const results: BookKeywordCandidate[] = [];
+  const seen = new Set<string>();
+
+  const pushTerm = (term: string, source: BookKeywordCandidate['source']) => {
+    const clean = term.replace(/\s+/g, ' ').replace(/^[\W_]+|[\W_]+$/g, '').trim();
+    if (clean.length < 3 || clean.length > 44) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key) || KEYWORD_STOPWORDS.has(key) || GENERIC_DRAFT_TITLES.has(key)) return;
+    seen.add(key);
+    results.push({ term: clean, source });
+  };
+
+  for (const d of drafts.slice(0, 5)) {
+    const body = d.content || '';
+    const title = (d.title || '').trim();
+
+    // 1. [[Wikilinks]] and #tags inside the draft are the writer's highest-signal anchors
+    const wikiRe = /\[\[([^\]|#]+)(?:\|[^\]]+)?\]\]/g;
+    let wm: RegExpExecArray | null;
+    while ((wm = wikiRe.exec(body)) !== null) {
+      pushTerm(wm[1], 'book');
+    }
+    const tagRe = /(?:^|\s)#([A-Za-z][A-Za-z0-9_-]{2,28})/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tagRe.exec(body)) !== null) {
+      pushTerm(tm[1].replace(/[-_]+/g, ' '), 'book');
+    }
+
+    // 2. Non-generic draft title & title phrases
+    if (title && !GENERIC_DRAFT_TITLES.has(title.toLowerCase())) {
+      const segments = title.split(/[:–—|]/).map((s) => s.trim()).filter(Boolean);
+      for (const seg of segments) {
+        if (seg.length <= 42) pushTerm(seg, 'title');
+      }
+    }
+  }
+
+  // 3. Body concepts (works even on 20-word sparks where strong content words appear once!)
+  const corpus = drafts
+    .slice(0, 5)
+    .map((d) => `${d.title || ''}\n${d.content || ''}`)
+    .join('\n')
+    .replace(/\[\[|\]\]/g, ' ')
+    .slice(0, 12_000);
+
+  if (corpus.trim().length >= 12) {
+    const counts = new Map<string, { display: string; score: number }>();
+
+    // Capitalized 2-word phrases
+    const capPhraseRe = /\b([A-Z][a-z]{2,18}\s+[A-Z][a-z]{2,18})\b/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = capPhraseRe.exec(corpus)) !== null) {
+      const phrase = pm[1];
+      const parts = phrase.toLowerCase().split(/\s+/);
+      if (parts.some((p) => KEYWORD_STOPWORDS.has(p))) continue;
+      const key = phrase.toLowerCase();
+      const prev = counts.get(key);
+      counts.set(key, { display: phrase, score: (prev?.score || 0) + 2.5 });
+    }
+
+    // Adjacent meaningful lowercase 2-word concept pairs on short drafts (e.g. "creative boredom", "mental models")
+    const rawWords = corpus.match(/\b[A-Za-z][a-z]{3,18}\b/g) || [];
+    for (let i = 0; i < rawWords.length; i++) {
+      const w = rawWords[i];
+      const key = w.toLowerCase();
+      if (KEYWORD_STOPWORDS.has(key) || GENERIC_DRAFT_TITLES.has(key)) continue;
+      if (w.length >= 5) {
+        const prev = counts.get(key);
+        const display = prev?.display || (w[0].toUpperCase() + w.slice(1).toLowerCase());
+        counts.set(key, { display, score: (prev?.score || 0) + 1.1 });
+      }
+      if (i + 1 < rawWords.length) {
+        const nextW = rawWords[i + 1];
+        const nextKey = nextW.toLowerCase();
+        if (nextW.length >= 5 && !KEYWORD_STOPWORDS.has(nextKey) && nextKey !== key) {
+          const pairKey = `${key} ${nextKey}`;
+          const display = `${w[0].toUpperCase() + w.slice(1).toLowerCase()} ${nextW[0].toUpperCase() + nextW.slice(1).toLowerCase()}`;
+          const prev = counts.get(pairKey);
+          counts.set(pairKey, { display, score: (prev?.score || 0) + 1.4 });
+        }
+      }
+    }
+
+    const totalWords = rawWords.length;
+    const minScore = totalWords < 100 ? 1.0 : 2.0;
+    const ranked = Array.from(counts.values())
+      .filter((entry) => entry.score >= minScore)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 14);
+
+    for (const item of ranked) {
+      if (results.length >= 14) break;
+      pushTerm(item.display, 'book');
+    }
+  }
+
+  return results.slice(0, 14);
+}
+
 /**
  * Automatically fetches clean external background articles (Wikipedia / reference context)
  * related to the book name, author, and selected keywords via our SSRF-hardened /api/rss proxy.

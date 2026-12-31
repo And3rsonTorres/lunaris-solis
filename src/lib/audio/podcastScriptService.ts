@@ -406,6 +406,15 @@ export async function generatePodcastEpisode(
     groundingParts.push('Live Web Research');
   }
 
+  const totalDraftWords = drafts.reduce((sum, d) => {
+    const m = `${d.title || ''} ${d.content || ''}`.trim().match(/\S+/g);
+    return sum + (m ? m.length : 0);
+  }, 0);
+  const isSolisSpark = input.appOrigin === 'solis' && books.length === 0 && totalDraftWords > 0 && totalDraftWords < 120;
+  if (isSolisSpark) {
+    groundingParts.push(`Spark Expansion (${totalDraftWords}w seed)`);
+  }
+
   const groundingLabel =
     groundingParts.length > 0 ? `Grounded in ${groundingParts.join(' · ')}` : undefined;
 
@@ -413,6 +422,12 @@ export async function generatePodcastEpisode(
     input.format === 'previously-on'
       ? `\nCRITICAL SPOILER RULE (${spoilerCapLabel || 'Spoiler-Free'}): NEVER reveal plot twists, endings, or ideas beyond the extracted chapters/pages below. Stay strictly within what the reader has already reached.\n`
       : '';
+
+  const sparkExpansionRule = isSolisSpark
+    ? `\nSOLIS SPARK EXPANSION MODE (Compact ${totalDraftWords}-word seed note):
+- The writer gave you a short raw spark, NOT a finished essay. NEVER pad by repeating their 2–3 sentences over and over.
+- Treat their note as a live hypothesis: (1) steelman the sharpest underlying claim, (2) bring in concrete analogies, psychological/historical frameworks, or attached external research/highlights, (3) stress-test the boundary condition where the idea breaks down, and (4) end with concrete next-paragraph hooks that make the writer eager to return to Solis and expand the draft.\n`
+    : '';
 
   const keywordRule =
     focusKeywords.length > 0
@@ -450,7 +465,7 @@ HARD LENGTH & QUALITY REQUIREMENTS:
 - Total turns: ${turnTarget.min}–${turnTarget.max} turns.
 - Total spoken word count across all turns: AT LEAST ${turnTarget.minWords} words (${turnTarget.label} at a relaxed conversational pace).
 - No markdown asterisks, no square-bracket stage directions like "[laughs]" or "(pause)", no robotic "Let's read quote number 1".
-${spoilerRule}${keywordRule}${externalRule}
+${spoilerRule}${sparkExpansionRule}${keywordRule}${externalRule}
 ${speakerRule}
 
 Source Material (ground EVERY insight and turn in concrete details from this text):
@@ -1168,8 +1183,11 @@ export function mergePodcastLists(
     if (!prev || epTs >= (prev.updatedAt || prev.createdAt || 0)) {
       map.set(ep.id, {
         ...ep,
-        // Preserve local audio flag if this device already holds the WAV blob
+        // Preserve local audio flag and cloud audio availability across devices
         hasLocalAudio: prev?.hasLocalAudio || ep.hasLocalAudio || false,
+        cloudAudioSynced: Boolean(prev?.cloudAudioSynced || ep.cloudAudioSynced),
+        cloudAudioSyncedAt:
+          Math.max(prev?.cloudAudioSyncedAt || 0, ep.cloudAudioSyncedAt || 0) || undefined,
       });
     }
   }

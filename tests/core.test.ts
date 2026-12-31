@@ -24,8 +24,15 @@ import {
   resolveSpeakerRole,
   validatePodcastScriptQuality,
 } from '@/lib/audio/podcastScriptService';
-import { extractBookKeywords } from '@/lib/audio/bookContextExtractor';
+import { extractBookKeywords, extractDraftKeywords } from '@/lib/audio/bookContextExtractor';
 import { getRecommendedVoicesForHosts, stripInlineVocalTags } from '@/lib/audio/podcastAudio';
+import {
+  GATE_COOLDOWN_MS,
+  evaluateTalkItOutGate,
+  lockGateAfterSprint,
+  recordDraftWordChange,
+} from '@/lib/writing/talkItOutGate';
+import { mergeTalkItOutSessions } from '@/lib/storage/idb';
 import type { Book, BookHighlight } from '@/types/book';
 
 const repoRoot = process.cwd();
@@ -318,6 +325,92 @@ test('Podcast script quality gate, speaker normalization & distinct host voice e
     stripInlineVocalTags('Wait... <short pause> that is <breath> huge! <laugh>'),
     'Wait... that is huge!'
   );
+});
+
+// 9. Solis Talk It Out Write-to-Unlock (+75w), Draft Concept Chips & Session Merge
+test('Solis Write-to-Unlock (+75 typed words, excludes auto-insert, 2h/morning reset), draft keywords & session merge', () => {
+  const startMs = new Date('2026-12-30T10:00:00').getTime();
+  let gate = lockGateAfterSprint(40, 'draft-1', startMs, 75);
+  assert.equal(evaluateTalkItOutGate(gate, startMs).isLocked, true);
+  assert.equal(evaluateTalkItOutGate(gate, startMs).wordsRemaining, 75);
+
+  // Auto-inserting 60 words from Off-Ramp must NOT earn unlock credit
+  gate = recordDraftWordChange(gate, 100, { draftId: 'draft-1', isAutoInsert: true, nowMs: startMs + 10_000 });
+  assert.equal(gate.earnedWords, 0);
+  assert.equal(gate.lastObservedWordCount, 100);
+  assert.equal(evaluateTalkItOutGate(gate, startMs + 10_000).isLocked, true);
+
+  // Typing 5 increments of 15 words (= 75 freshly typed words) unlocks cleanly
+  let wc = 100;
+  for (let i = 0; i < 5; i++) {
+    wc += 15;
+    gate = recordDraftWordChange(gate, wc, { draftId: 'draft-1', isAutoInsert: false, nowMs: startMs + 30_000 + i * 5000 });
+  }
+  assert.equal(evaluateTalkItOutGate(gate, startMs + 60_000).isLocked, false);
+
+  // 2-hour cooldown resets automatically
+  const lockedForCooldown = lockGateAfterSprint(20, 'draft-2', startMs, 75);
+  const after2h = evaluateTalkItOutGate(lockedForCooldown, startMs + GATE_COOLDOWN_MS + 1000);
+  assert.equal(after2h.isLocked, false);
+  assert.equal(after2h.resetReason, 'cooldown');
+
+  // Morning date rollover resets automatically even if <2 hours (e.g. 23:30 -> 00:15)
+  const lateNight = new Date('2026-12-30T23:30:00').getTime();
+  const nextMorning = new Date('2026-12-31T00:15:00').getTime();
+  const lateGate = lockGateAfterSprint(20, 'draft-3', lateNight, 75);
+  const morningEval = evaluateTalkItOutGate(lateGate, nextMorning);
+  assert.equal(morningEval.isLocked, false);
+  assert.equal(morningEval.resetReason, 'new-morning');
+
+  // Draft body concept extraction skips generic title ("Morning Notes") and pulls wikilinks, tags & body ideas
+  const draftKws = extractDraftKeywords([
+    {
+      title: 'Morning Notes',
+      content:
+        'After reading [[Deep Work]], I realized creative boredom during quiet walking sparks sharper mental models than constant audio input. #focus',
+    },
+  ]);
+  assert.ok(!draftKws.some((k) => /morning notes/i.test(k.term)));
+  assert.ok(draftKws.some((k) => /Deep Work/i.test(k.term)));
+  assert.ok(draftKws.some((k) => /focus/i.test(k.term)));
+  assert.ok(draftKws.some((k) => /Boredom|Mental Models|Walking/i.test(k.term)));
+
+  // Talk It Out session LWW merge + deletion tombstone
+  const mergedSessions = mergeTalkItOutSessions(
+    [
+      {
+        id: 'talk-keep',
+        appOrigin: 'solis',
+        draftTitle: 'Local Draft',
+        hostName: 'Maya',
+        hostVoice: 'Sulafat',
+        mode: 'live-webrtc',
+        durationSec: 180,
+        turns: [],
+        goldenLines: [],
+        createdAt: 100,
+        updatedAt: 200,
+      },
+    ],
+    [
+      {
+        id: 'talk-del',
+        appOrigin: 'solis',
+        draftTitle: 'Deleted Remote',
+        hostName: 'Leo',
+        hostVoice: 'Charon',
+        mode: 'live-websocket',
+        durationSec: 90,
+        turns: [],
+        goldenLines: [],
+        createdAt: 100,
+        updatedAt: 150,
+      },
+    ],
+    { 'talk-del': 300 }
+  );
+  assert.equal(mergedSessions.length, 1);
+  assert.equal(mergedSessions[0].id, 'talk-keep');
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

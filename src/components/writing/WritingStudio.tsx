@@ -37,7 +37,9 @@ import {
   Search,
   Sun,
   Heart,
-  ArrowLeft
+  ArrowLeft,
+  Mic,
+  Lock,
 } from 'lucide-react';
 import { Book, BookHighlight, BookQuoteSnippet } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -47,6 +49,7 @@ import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
 import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 import { SolisEncouragementCard } from '@/components/writing/SolisEncouragementCard';
 import { SolisFocusOverlay } from '@/components/writing/SolisFocusOverlay';
+import { TalkItOutPanel } from '@/components/writing/TalkItOutPanel';
 import { pickReadingQuoteForSolis } from '@/lib/readers/quoteExtractor';
 import { SolisReflectionPayload } from '@/lib/appLinks';
 import { escapeHtml } from '@/lib/security/htmlSanitizer';
@@ -59,6 +62,7 @@ import {
 import {
   OracleFormat,
   OracleMood,
+  TalkItOutGateState,
   WritingAnalysis,
   WritingBadge,
   WritingEntry,
@@ -66,6 +70,12 @@ import {
   WritingProfile,
   WritingQuest,
 } from '@/types/writing';
+import {
+  countDraftWords,
+  evaluateTalkItOutGate,
+  loadTalkItOutGateState,
+  recordDraftWordChange,
+} from '@/lib/writing/talkItOutGate';
 import {
   analyzeWriting,
   buildStyleFingerprint,
@@ -135,6 +145,8 @@ interface WritingStudioProps {
   onDeleteEntry?: (entryId: string) => Promise<void> | void;
   onSprintComplete?: (wordCount: number, minutes: number) => void;
   onExpandToPodcast?: (draft: { id: string; title: string; content: string }) => void;
+  talkItOutGate?: TalkItOutGateState;
+  onTalkItOutGateChange?: (next: TalkItOutGateState) => void;
 }
 
 const WORD_GOALS = [50, 100, 150, 250, 500, 1000] as const;
@@ -183,7 +195,27 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   onDeleteEntry,
   onSprintComplete,
   onExpandToPodcast,
+  talkItOutGate,
+  onTalkItOutGateChange,
 }) => {
+  // Side-by-Side "Talk It Out" Live Curious Interviewer + Write-to-Unlock (+75 words) state
+  const [isTalkItOutOpen, setIsTalkItOutOpen] = useState(false);
+  const [localTalkGate, setLocalTalkGate] = useState<TalkItOutGateState>(() => loadTalkItOutGateState());
+  const effectiveTalkGate = talkItOutGate || localTalkGate;
+  const effectiveTalkGateRef = useRef(effectiveTalkGate);
+  useEffect(() => {
+    effectiveTalkGateRef.current = effectiveTalkGate;
+  }, [effectiveTalkGate]);
+  const updateTalkGate = useCallback(
+    (next: TalkItOutGateState) => {
+      effectiveTalkGateRef.current = next;
+      setLocalTalkGate(next);
+      onTalkItOutGateChange?.(next);
+    },
+    [onTalkItOutGateChange]
+  );
+  const talkGateEval = useMemo(() => evaluateTalkItOutGate(effectiveTalkGate), [effectiveTalkGate]);
+
   // Live Temporal clock & date awareness (updates on mount + every 30s and tracks day rollover)
   const [temporalCtx, setTemporalCtx] = useState<TemporalContext>(() => createInitialTemporalContext());
 
@@ -1196,7 +1228,33 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     setSaveStatus('editing');
     setRatedAnalysis(null);
     setPauseReturnWhisper(null);
-  }, []);
+    if (effectiveTalkGateRef.current.locked) {
+      const nextGate = recordDraftWordChange(
+        effectiveTalkGateRef.current,
+        countDraftWords(nextText),
+        { draftId: activeDraftId, isAutoInsert: false }
+      );
+      updateTalkGate(nextGate);
+    }
+  }, [activeDraftId, updateTalkGate]);
+
+  const handleInsertFromTalkItOut = useCallback(
+    (snippet: string) => {
+      setDraftText((prev) => {
+        const nextText = prev.trim() ? `${prev.trimEnd()}\n${snippet}` : snippet.trimStart();
+        const nextGate = recordDraftWordChange(
+          effectiveTalkGateRef.current,
+          countDraftWords(nextText),
+          { draftId: activeDraftId, isAutoInsert: true }
+        );
+        updateTalkGate(nextGate);
+        return nextText;
+      });
+      lastKeystrokeRef.current = Date.now();
+      setSaveStatus('editing');
+    },
+    [activeDraftId, updateTalkGate]
+  );
 
   // Reusable live encouragement strip rendered in both Studio Editor and Sunlit Focus Mode
   const liveEncouragementStrip = latestMilestone ? (
@@ -1785,6 +1843,34 @@ Include 2 high-impact rewrites.`;
                       </button>
                     </div>
 
+                    {/* Side-by-Side "Talk It Out" Live Curious Interviewer */}
+                    <button
+                      type="button"
+                      data-testid="talk-it-out-toolbar-btn"
+                      onClick={() => setIsTalkItOutOpen((prev) => !prev)}
+                      className={`px-2.5 py-1 rounded-lg border font-medium flex items-center gap-1.5 hover:opacity-90 transition-all ${
+                        isTalkItOutOpen
+                          ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                          : talkGateEval.isLocked
+                            ? 'bg-amber-950/35 border-amber-700/45 text-amber-200'
+                            : 'bg-emerald-950/40 border-emerald-700/45 text-emerald-300'
+                      }`}
+                      title={
+                        talkGateEval.isLocked
+                          ? `Write ${talkGateEval.wordsRemaining} more words to unlock your next voice sprint (click to view Golden Lines / saved sessions)`
+                          : 'Talk out your draft live with a curious literary interviewer'
+                      }
+                    >
+                      {talkGateEval.isLocked ? (
+                        <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Mic className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {talkGateEval.isLocked ? `Talk (${talkGateEval.wordsRemaining}w)` : 'Talk It Out'}
+                      </span>
+                    </button>
+
                     {/* Expand active draft into a Solis Podcast Episode */}
                     {onExpandToPodcast && (
                       <button
@@ -1941,69 +2027,91 @@ Include 2 high-impact rewrites.`;
                   </div>
                 )}
 
-                {/* WRITE TEXTAREA (field-sizing: content) OR CRITIQUE LENS (CSS Custom Highlight API) */}
-                {editorMode === 'write' ? (
-                  <textarea
-                    ref={editorTextareaRef}
-                    value={draftText}
-                    onChange={(e) => handleDraftTextChange(e.target.value)}
-                    placeholder="Begin gently in Solis — even one honest sentence counts. Auto-save is active, and you can cite Lunaris highlights with [[wikilinks]] or press Ctrl+S to save."
-                    className="mwg-autosize rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none p-4 text-base sm:text-sm leading-relaxed text-[var(--text-normal)] placeholder:text-[var(--text-faint)] font-serif"
-                  />
-                ) : (
-                  <div className="rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] p-4 space-y-3">
-                    <div className="flex flex-wrap items-center gap-3 text-xs pb-2 border-b border-[var(--border-subtle)]">
-                      <span className="font-semibold text-[var(--text-normal)]">Cadence &amp; Critique Lens:</span>
-                      <span className="px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-700/40 text-emerald-300">
-                        Short (≤9w)
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-sky-950/40 border border-sky-700/40 text-sky-300">
-                        Long (22–31w)
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-rose-950/50 border border-rose-700/40 text-rose-300">
-                        Marathon (32w+)
-                      </span>
-                      {supportsCustomHighlights && (
-                        <span className="text-[var(--text-faint)] ml-auto">
-                          Wavy red = Passive • Dotted amber = Hedge • Purple = Personal crutch
-                        </span>
-                      )}
-                    </div>
-
-                    {activeAnalysis && activeAnalysis.sentenceDetails.length > 0 ? (
-                      <div
-                        ref={lensArticleRef}
-                        className="text-sm leading-8 font-serif space-y-2 select-text"
-                      >
-                        <p>
-                          {activeAnalysis.sentenceDetails.map((s) => {
-                            const tone =
-                              s.lengthCategory === 'short'
-                                ? 'bg-emerald-500/15 border-b border-emerald-500/50'
-                                : s.lengthCategory === 'marathon'
-                                ? 'bg-rose-500/20 border-b-2 border-rose-500/70'
-                                : s.lengthCategory === 'long'
-                                ? 'bg-sky-500/15 border-b border-sky-500/40'
-                                : '';
-                            return (
-                              <span
-                                key={s.index}
-                                title={`${s.wordCount} words${s.flags.length ? ` • Flags: ${s.flags.join(', ')}` : ''}`}
-                                className={`rounded px-0.5 mr-1.5 transition-colors ${tone}`}
-                              >
-                                {s.text}
-                              </span>
-                            );
-                          })}
-                        </p>
-                      </div>
+                {/* WRITE TEXTAREA (field-sizing: content) OR CRITIQUE LENS + Optional Side-by-Side Talk It Out */}
+                <div className={isTalkItOutOpen ? 'grid grid-cols-1 xl:grid-cols-12 gap-3 items-start' : ''}>
+                  <div className={isTalkItOutOpen ? 'xl:col-span-7 flex flex-col' : ''}>
+                    {editorMode === 'write' ? (
+                      <textarea
+                        ref={editorTextareaRef}
+                        value={draftText}
+                        onChange={(e) => handleDraftTextChange(e.target.value)}
+                        placeholder="Begin gently in Solis — even one honest sentence counts. Auto-save is active, and you can cite Lunaris highlights with [[wikilinks]] or press Ctrl+S to save."
+                        className="mwg-autosize w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none p-4 text-base sm:text-sm leading-relaxed text-[var(--text-normal)] placeholder:text-[var(--text-faint)] font-serif"
+                      />
                     ) : (
-                      <p className="text-xs text-[var(--text-faint)] italic py-6 text-center">
-                        Write at least 8 words in Write mode to inspect sentence cadence and highlights.
-                      </p>
+                      <div className="rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center gap-3 text-xs pb-2 border-b border-[var(--border-subtle)]">
+                          <span className="font-semibold text-[var(--text-normal)]">Cadence &amp; Critique Lens:</span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-700/40 text-emerald-300">
+                            Short (≤9w)
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-sky-950/40 border border-sky-700/40 text-sky-300">
+                            Long (22–31w)
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-rose-950/50 border border-rose-700/40 text-rose-300">
+                            Marathon (32w+)
+                          </span>
+                          {supportsCustomHighlights && (
+                            <span className="text-[var(--text-faint)] ml-auto">
+                              Wavy red = Passive • Dotted amber = Hedge • Purple = Personal crutch
+                            </span>
+                          )}
+                        </div>
+
+                        {activeAnalysis && activeAnalysis.sentenceDetails.length > 0 ? (
+                          <div
+                            ref={lensArticleRef}
+                            className="text-sm leading-8 font-serif space-y-2 select-text"
+                          >
+                            <p>
+                              {activeAnalysis.sentenceDetails.map((s) => {
+                                const tone =
+                                  s.lengthCategory === 'short'
+                                    ? 'bg-emerald-500/15 border-b border-emerald-500/50'
+                                    : s.lengthCategory === 'marathon'
+                                    ? 'bg-rose-500/20 border-b-2 border-rose-500/70'
+                                    : s.lengthCategory === 'long'
+                                    ? 'bg-sky-500/15 border-b border-sky-500/40'
+                                    : '';
+                                return (
+                                  <span
+                                    key={s.index}
+                                    title={`${s.wordCount} words${s.flags.length ? ` • Flags: ${s.flags.join(', ')}` : ''}`}
+                                    className={`rounded px-0.5 mr-1.5 transition-colors ${tone}`}
+                                  >
+                                    {s.text}
+                                  </span>
+                                );
+                              })}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-[var(--text-faint)] italic py-6 text-center">
+                            Write at least 8 words in Write mode to inspect sentence cadence and highlights.
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
+
+                  {isTalkItOutOpen && (
+                    <div className="xl:col-span-5">
+                      <TalkItOutPanel
+                        compact
+                        draftId={activeDraftId}
+                        draftTitle={draftTitle || 'Untitled Reflection'}
+                        draftText={draftText}
+                        writingEntries={writingEntries}
+                        highlights={highlights}
+                        geminiApiKey={geminiApiKey}
+                        gateState={effectiveTalkGate}
+                        onGateChange={updateTalkGate}
+                        onInsertIntoDraft={handleInsertFromTalkItOut}
+                        onClose={() => setIsTalkItOutOpen(false)}
+                      />
+                    </div>
+                  )}
+                </div>
 
                 {/* ACTION FOOTER (with 1-Click Markdown / HTML / Print-PDF Exports) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

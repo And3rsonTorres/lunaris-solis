@@ -241,7 +241,68 @@ export interface PodcastEpisode {
   durationSec?: number;
   /** Transient local flag indicating an IndexedDB WAV blob exists on this device */
   hasLocalAudio?: boolean;
+  /** True when the rendered WAV audio has been uploaded to E2EE Turso chunk storage */
+  cloudAudioSynced?: boolean;
+  cloudAudioSyncedAt?: number;
   engineUsed: 'ai-gemini' | 'ai-local' | 'heuristic';
   createdAt: number;
   updatedAt: number;
 }
+
+// Solis "Talk It Out" — 1-on-1 Live Curious Interviewer + Write-to-Unlock Gate
+export interface TalkItOutTurn {
+  id: string;
+  role: 'user' | 'interviewer';
+  text: string;
+  timestamp: number;
+}
+
+export interface TalkItOutGoldenLine {
+  id: string;
+  quote: string;
+  whyItMatters: string;
+  createdAt: number;
+  inserted?: boolean;
+}
+
+export interface TalkItOutOffRamp {
+  openingParagraph: string;
+  followUpPrompts: string[];
+  coreThread: string;
+}
+
+export interface TalkItOutSession {
+  id: string;
+  appOrigin: PodcastAppOrigin;
+  draftId?: string;
+  draftTitle: string;
+  hostName: string;
+  hostVoice: string;
+  mode: 'live-webrtc' | 'live-websocket' | 'text-fallback';
+  modelUsed?: string;
+  durationSec: number;
+  turns: TalkItOutTurn[];
+  goldenLines: TalkItOutGoldenLine[];
+  offRamp?: TalkItOutOffRamp;
+  /** True once synced to E2EE Turso cloud */
+  cloudSynced?: boolean;
+  cloudSyncedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TalkItOutGateState {
+  locked: boolean;
+  lockedAt: number;
+  /** Local YYYY-MM-DD when the lock began (auto-resets next morning) */
+  lockedDateKey: string;
+  /** Target newly typed words required to unlock */
+  requiredWords: number;
+  /** Newly typed words earned since the sprint ended (excludes auto-inserted text) */
+  earnedWords: number;
+  /** Last observed draft word count used to compute real human typing deltas */
+  lastObservedWordCount: number;
+  /** Optional ID of the draft being tracked */
+  lastDraftId?: string;
+}
+

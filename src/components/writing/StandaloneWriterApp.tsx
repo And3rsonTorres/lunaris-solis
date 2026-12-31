@@ -21,7 +21,7 @@ import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { HabitDayLog, HabitGoal, HabitStats } from '@/types/habit';
 import { Flashcard, WisdomState } from '@/types/flashcard';
-import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode, TalkItOutGateState } from '@/types/writing';
 import { WorkspaceSettings, WorkspaceTheme, normalizeWorkspaceTheme } from '@/types/workspace';
 import {
   getBooks,
@@ -48,12 +48,16 @@ import {
   savePodcastEpisode as dbSavePodcastEpisode,
   savePodcastEpisodes as dbSavePodcastEpisodes,
   deletePodcastEpisode as dbDeletePodcastEpisode,
+  getTalkItOutSessions,
+  saveTalkItOutSessions,
+  mergeTalkItOutSessions,
   getSyncTombstones,
   saveSyncTombstones,
   buildRssSyncState,
   applyMergedRssSyncState,
   defaultSettings
 } from '@/lib/storage/idb';
+import { loadTalkItOutGateState } from '@/lib/writing/talkItOutGate';
 import { mergePodcastLists } from '@/lib/audio/podcastScriptService';
 import { mergeRssSyncState } from '@/lib/rss/rssParser';
 import { PodcastStudioView, PodcastSeedRequest } from '@/components/audio/PodcastStudioView';
@@ -151,6 +155,7 @@ export const StandaloneWriterApp: React.FC = () => {
   const [podcastEpisodes, setPodcastEpisodes] = useState<PodcastEpisode[]>([]);
   const podcastEpisodesRef = useRef<PodcastEpisode[]>([]);
   const [podcastSeed, setPodcastSeed] = useState<PodcastSeedRequest | null>(null);
+  const [talkItOutGate, setTalkItOutGate] = useState<TalkItOutGateState>(() => loadTalkItOutGateState());
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -216,6 +221,7 @@ export const StandaloneWriterApp: React.FC = () => {
       await syncHighlightsToTurso(client, highlightsRef.current, passphrase);
       const localTombstones = await getSyncTombstones();
       const localRssState = await buildRssSyncState();
+      const localTalkSessions = await getTalkItOutSessions();
       await syncWritingStateToTurso(
         client,
         {
@@ -224,6 +230,7 @@ export const StandaloneWriterApp: React.FC = () => {
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
           podcasts: podcastEpisodesRef.current.map(({ hasLocalAudio: _h, ...rest }) => rest),
+          talkItOutSessions: localTalkSessions,
           rss: localRssState,
           tombstones: localTombstones,
         },
@@ -329,6 +336,21 @@ export const StandaloneWriterApp: React.FC = () => {
           await dbSavePodcastEpisodes(mergedPods);
           podcastEpisodesRef.current = mergedPods;
           setPodcastEpisodes(mergedPods);
+        }
+        if (pulledWriting.talkItOutSessions || pulledWriting.tombstones?.deletedTalkSessionIds) {
+          const localTomb = await getSyncTombstones();
+          const mergedDeletedTalks = {
+            ...(localTomb.deletedTalkSessionIds || {}),
+            ...(pulledWriting.tombstones?.deletedTalkSessionIds || {}),
+          };
+          await saveSyncTombstones({ ...localTomb, deletedTalkSessionIds: mergedDeletedTalks });
+          const localTalks = await getTalkItOutSessions();
+          const mergedTalks = mergeTalkItOutSessions(
+            localTalks,
+            pulledWriting.talkItOutSessions,
+            mergedDeletedTalks
+          );
+          await saveTalkItOutSessions(mergedTalks);
         }
         if (pulledWriting.rss || pulledWriting.tombstones?.deletedFeedIds) {
           const localTomb = await getSyncTombstones();
@@ -1158,6 +1180,8 @@ export const StandaloneWriterApp: React.FC = () => {
               setPodcastSeed({ nonce: Date.now(), format: 'deep-dive', draft });
               setActiveView('podcasts');
             }}
+            talkItOutGate={talkItOutGate}
+            onTalkItOutGateChange={setTalkItOutGate}
           />
         )}
 
@@ -1180,6 +1204,8 @@ export const StandaloneWriterApp: React.FC = () => {
             highlights={highlights}
             geminiApiKey={settings.geminiApiKey}
             seedRequest={podcastSeed}
+            talkItOutGate={talkItOutGate}
+            onTalkItOutGateChange={setTalkItOutGate}
             onStartFollowUpDraft={(title, promptText) => {
               setIncomingReflection({
                 bookTitle: title,
