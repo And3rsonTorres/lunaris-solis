@@ -1,11 +1,15 @@
 <div align="center">
+  <a href="https://lunaris-reader.vercel.app">
+    <img src="./public/og-lunaris-solis.png" alt="Lunaris & Solis — Calm Day/Night Reading and Writing Loop" width="100%" />
+  </a>
+
   <p>
     <a href="https://lunaris-reader.vercel.app">
-      <img src="public/icons/lunaris-icon.svg" alt="Lunaris icon" width="72" height="72" />
+      <img src="./public/icons/lunaris-icon-192.png" alt="Lunaris icon" width="56" height="56" />
     </a>
     &nbsp;&nbsp;&nbsp;&nbsp;
     <a href="https://solis-writer.vercel.app">
-      <img src="public/icons/solis-icon.svg" alt="Solis icon" width="72" height="72" />
+      <img src="./public/icons/solis-icon-192.png" alt="Solis icon" width="56" height="56" />
     </a>
   </p>
 
@@ -13,11 +17,11 @@
 
   <p>
     <strong>A calm, bidirectional Day/Night reading-and-writing loop — read at night, write in the morning (or write in the morning, read at night).</strong><br />
-    Read EPUBs, PDFs, synced audiobooks, comics, and RSS podcasts in <em>Lunaris ☾</em>, capture highlights and rough thoughts in a flat, search-first <strong>Messy Vault</strong> (open Markdown, <code>[[links]]</code>, <code>#tags</code> — zero folder anxiety), and cross straight into <em>Solis ☀</em> to write and reflect. Local-first, Pure BYOK, with optional client-side AES-256-GCM encrypted Turso sync.
+    Read EPUBs, PDFs, synced audiobooks, comics, and RSS podcasts in <em>Lunaris ☾</em>, capture highlights and rough thoughts in a flat, search-first <strong>Brain Vault</strong> (open Markdown, <code>[[links]]</code>, <code>#tags</code> — zero folder anxiety), and cross straight into <em>Solis ☀</em> to write, talk ideas out live, and synthesize studio podcasts. Local-first, Pure BYOK, with optional client-side AES-256-GCM encrypted Turso sync.
   </p>
 
   <p>
-    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.7.0">
+    <a href="https://github.com/And3rsonTorres/lunaris-solis/releases/tag/v0.7.0">
       <img src="https://img.shields.io/badge/release-v0.7.0-8b5cf6?style=flat-square" alt="Release v0.7.0" />
     </a>
     <a href="LICENSE">
@@ -33,7 +37,7 @@
     &nbsp;·&nbsp;
     <a href="https://solis-writer.vercel.app"><strong>Launch Solis ☀</strong></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.7.0">Release Notes</a>
+    <a href="https://github.com/And3rsonTorres/lunaris-solis/releases/tag/v0.7.0">Release Notes</a>
     &nbsp;·&nbsp;
     <a href="SECURITY.md">Security Policy</a>
     &nbsp;·&nbsp;
@@ -48,7 +52,7 @@
 - [Twin Apps at a Glance](#--twin-apps-at-a-glance)
 - [How the Reading-to-Writing Loop Works](#-how-the-reading-to-writing-loop-works)
 - [Screenshots](#-screenshots)
-- [What's New in v0.7.0](#-whats-new-in-v070)
+- [What's New](#-whats-new)
 - [Key Features](#-key-features)
 - [Security & Privacy Model](#-security--privacy-model)
 - [Tech Stack & Project Structure](#-tech-stack--project-structure)
@@ -68,8 +72,8 @@ Both installable PWAs are built from this single repository via `NEXT_PUBLIC_APP
 
 | App | Mode & Default Theme | Purpose | Offline Manifest | Live App |
 | --- | --- | --- | --- | --- |
-| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight indigo) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), flat **Messy Vault**, **Commonplace Highlights Hub**, **AI Book Wisdom**, **Audio Briefings & RSS Podcasts**, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
-| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, sprint timers, live word milestones, stylometric coaching, **Podcast Studio & RSS Feeds**, Linked Lunaris Citations, gentle reminders, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
+| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight indigo) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), flat **Brain Vault**, **Commonplace Highlights Hub**, **AI Book Wisdom**, **Audio Briefings & RSS Podcasts**, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
+| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, **Talk It Out** 1-on-1 Live Curious Interviewer (+75-word Write-to-Unlock), **Podcast Studio (Spark Mode & Studio Voices)**, RSS Feeds, Linked Lunaris Citations, stylometric coaching, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
 
 Six additional built-in themes work across both apps: **Midnight Slate**, **Eclipse OLED** (`#000000`), **Nord Polar**, **Dracula**, **Warm Sepia**, and **Clean Light** (with automatic backward-compatible migration for legacy `obsidian-*` theme IDs).
 
@@ -79,9 +83,9 @@ Six additional built-in themes work across both apps: **Midnight Slate**, **Ecli
 
 ```mermaid
 flowchart LR
-  L["☾ Lunaris Reader<br/>(EPUB · PDF · Audio · RSS · Messy Vault)"]
+  L["☾ Lunaris Reader<br/>(EPUB · PDF · Audio · RSS · Brain Vault)"]
   H["#reflect= URL Hash<br/>(client-only · scrubbed on arrival)"]
-  S["☀ Solis Studio<br/>(Focus Mode · Milestones · Podcasts)"]
+  S["☀ Solis Studio<br/>(Focus Mode · Talk It Out · Podcasts)"]
   R["Book Details → Reflections &<br/>Vault → Commonplace Highlights"]
   T[("Optional BYOK Turso DB<br/>AES-256-GCM Ciphertext")]
   Q["OBSYNC2_ Encrypted QR<br/>(In-app camera / image scanner)"]
@@ -100,29 +104,29 @@ No account or cloud server is required to read, write, or hand off passages betw
 ## 📸 Screenshots
 
 ### Lunaris — Library, Reading Status Shelves, Quote Recall & "Reflect in Solis"
-![Lunaris Library Desktop](docs/screenshots/lunaris-library-desktop.png)
+![Lunaris Library Desktop](./docs/screenshots/lunaris-library-desktop.png)
 
 ### Lunaris — EPUB Reader with 1-Tap Passage → Solis Selection Action
-![Lunaris EPUB Reader Reflect in Solis](docs/screenshots/lunaris-reader-reflect.png)
+![Lunaris EPUB Reader Reflect in Solis](./docs/screenshots/lunaris-reader-reflect.png)
 
 ### Solis — Sunlit Atelier Landing After Smart-Swap from Lunaris
-![Solis Reflection Writing Studio](docs/screenshots/solis-reflect-studio.png)
+![Solis Reflection Writing Studio](./docs/screenshots/solis-reflect-studio.png)
 
 ### Mobile PWA Experience (Smart Same-Tab App Swap & Auto-Resume)
 
 | Lunaris Mobile Reader (Auto-Resume) | Solis Mobile Studio (4-Tab PWA Nav) |
 | :---: | :---: |
-| ![Lunaris Mobile](docs/screenshots/lunaris-mobile.png) | ![Solis Mobile](docs/screenshots/solis-mobile.png) |
+| ![Lunaris Mobile](./docs/screenshots/lunaris-mobile.png) | ![Solis Mobile](./docs/screenshots/solis-mobile.png) |
 
 ---
 
-## 🆕 What's New in v0.7.0
+## 🆕 What's New
 
-> Full details live in the [v0.7.0 Release Notes](https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.7.0) and inside the in-app **Settings → What's New** dialog.
+> Full release history lives in the [Releases](https://github.com/And3rsonTorres/lunaris-solis/releases) page and inside the in-app **Settings → What's New** dialog.
 
-- **RSS Podcasts & Website Feeds (`Feeds` tab in Lunaris & Solis):** Follow any native podcast RSS feed (Omny Studio, Apple, Substack, Libsyn) or paste any website URL for automatic RSS/Atom discovery, with OPML 2.0 import/export, stale-feed auto-retrieve, and unread "New" badges.
-- **Offline-First Audio, Synced Transcripts & Text-to-AI-Podcast:** Stream external MP3s directly or download episodes into IndexedDB for full offline listening (speed, `±15s` skip, resume timestamp, sleep timer, `MediaSession`, persistent `PodcastMiniPlayer`), read clickable `<podcast:transcript>` VTT/SRT cues, generate BYOK Gemini 4 Hydrogen takeaways or `gemini-transcribe-1` transcripts, **Reflect in Solis**, **Save to Vault**, or turn text-only RSS articles into AI podcasts in 1 tap.
-- **SSRF-Hardened `/api/rss` + Encrypted Turso Feed Sync (`lunaris-solis-v0.7.0`):** Server-side `/api/rss` enforces HTTPS-only, Fetch Metadata isolation, private/loopback/link-local/metadata IP blocking across redirects, and payload limits; encrypted Turso sync aligns subscriptions, bookmarks, playback timestamps, and deletion tombstones across devices.
+- **Solis "Talk It Out" Live Curious Interviewer (+75-Word Write-to-Unlock):** Talk out a blank page or rough draft live in a side-by-side split pane with a Warm Literary Interviewer (auto-detecting Paid-Tier Gemini Live WebRTC or Free-Tier `gemini-4-live` WebSocket + Quiet Text fallback). Your sharpest spoken lines are pinned silently into a live **Golden Lines** tray, a 4-minute Spark Sprint hands you a 1-click Writing Off-Ramp, and **Write-to-Unlock (+75 freshly typed words)** keeps speaking fueling actual writing.
+- **Studio Podcast Upgrades & Solis Spark Mode:** Stage-1 **Download Research & Save Aside** (cached 7 days, zero `504` timeouts), contrasting name/gender-matched Gemini 3.8 studio voices (`Nora·Sulafat` ♀ & `Theo·Charon` ♂, `Maya·Sulafat` ♀ & `Leo·Orus` ♂, `Clara·Aoede` ♀ & `Julian·Algenib` ♂) with 1-click voice auditioning, Solis Draft Concept Chips + Source Depth Meter, automatic local IndexedDB + `localStorage` backup on both apps, and **1-Click Upload to Turso / Pull Audio from Turso** (512KB AES-256-GCM chunks).
+- **RSS Podcasts & Website Feeds (`Feeds` tab in Lunaris & Solis):** Follow any native podcast RSS feed or paste any website URL for automatic RSS/Atom discovery, with OPML 2.0 import/export, offline MP3 downloads, synced VTT/SRT transcripts, SSRF-hardened `/api/rss`, and encrypted Turso sync.
 
 ---
 
@@ -146,18 +150,19 @@ No account or cloud server is required to read, write, or hand off passages betw
 - **Audiobooks & Synced Transcripts:** Multi-part series auto-chaining, word-level seeking, 1-click quote extraction (`[[BookTitle#t=01:23]]`), pitch-preserving speed control, sleep timer, optional AI transcription, and MediaSession lockscreen controls.
 - **Comics & Manga (CBZ/CBR):** Client-side archive extraction with single- and double-page spread modes.
 
-### 📝 4. Messy Vault (Flat, Search-First Open Markdown)
+### 📝 4. Brain Vault (Flat, Search-First Open Markdown)
 - **Zero Folder Anxiety:** Flat, search-first stream where highlights, rough reflections, `#tags`, and `[[Book]]` links live together without rigid PKM folder trees or a heavy graph canvas.
 - **Open Markdown Portability:** Split preview editor, dockable Reader + Notes split mode, `[[wikilinks]]` autocomplete, standard Markdown callouts (`> [!NOTE]`, `> [!QUOTE]`), backlinks, daily reading logs (`Daily Reading Log - YYYY-MM-DD.md`), combined highlights & reflections `.md` files, spaced-repetition flashcards, local disk folder sync, and full `.zip` backups.
 
-### ☀️ 5. Solis — Sunlit Writing Studio
+### ☀️ 5. Solis — Sunlit Writing Studio & Talk It Out
+- **Talk It Out (Live Curious Interviewer + Write-to-Unlock):** Side-by-side 1-on-1 real-time voice (Gemini Live WebRTC / `gemini-4-live` WebSocket) or quiet text interview that silently pins your sharpest spoken **Golden Lines**, wraps up into a 1-click Writing Off-Ramp, and locks behind **+75 newly typed words** so talking always fuels real writing.
 - **Gentle Daily Encouragement & Reliable Notifications:** Context-aware welcome-back cards, daily writing sparks, live in-app **Notification Toast** banners (visible even under OS Do Not Disturb), Notification Health diagnostics, Quiet Hours, and `.ics` calendar alarm exports.
 - **Sunlit Focus Mode & Sprint Timer:** Distraction-free serif canvas with circular word-goal ring, 5/10/15/25/45-minute wall-clock timers, and instant Sun/Moon toggle.
 - **Stylometric Coaching & Critique Lens:** Live **Clarity**, **Cadence**, and **Voice** scoring, concise rewrite hints, and non-mutating CSS Custom Highlight API (`::highlight`) overlays for passive voice, hedges, and crutch words.
 - **Crash-Safe Auto-Save & Exports:** 600ms debounced multi-draft IndexedDB WIP saving, Linked Lunaris Citations Drawer, Daily Writing Quests, craft leveling (`Lv.1`–`Lv.10`), and 1-click `.md`, `.html`, and `Print / PDF` export.
 
 ### 🎙️ 6. Audio Briefings, Podcast Studio & RSS Feeds
-- **AI Audio Reflections & Book Briefings:** Turn Solis drafts into **Deep Dive**, **Solo Essay**, or **Socratic** episodes, or generate Lunaris **Spoiler-Free "Previously On…"** catch-ups and 2-host **Book Club** discussions with editable scripts, Gemini 3.8 Fast Multi-Speaker WAV synthesis (or zero-key Web Speech fallback), and a persistent **`PodcastMiniPlayer`**.
+- **AI Audio Reflections & Book Briefings:** Turn Solis drafts (including short `<120w` sparks via **Spark Mode**) into **Deep Dive**, **Solo Essay**, or **Socratic** episodes, or generate Lunaris **Spoiler-Free "Previously On…"** catch-ups and 2-host **Book Club** discussions with decoupled Stage-1 cached web research, gender-matched Gemini 3.8 Studio Voices, automatic local storage, **1-Click Upload to Turso / Pull Audio**, and a persistent **`PodcastMiniPlayer`**.
 - **Follow Podcast RSS & Website Feeds (`Feeds` tab):** Subscribe to native podcast RSS feeds (Omny Studio, Apple, Substack, Libsyn) or paste any website URL for automatic RSS/Atom discovery, with OPML 2.0 import/export, stale-feed auto-retrieve, and unread **"New"** badges.
 - **Offline Listening, Synced Transcripts & Text-to-AI-Podcast:** Stream MP3s directly or download episodes into IndexedDB for full offline playback, read clickable `<podcast:transcript>` WebVTT/SRT cues, generate BYOK Gemini 4 Hydrogen takeaways or `gemini-transcribe-1` transcripts, **Reflect in Solis**, **Save to Vault**, or turn text-only blog RSS articles into AI podcasts in 1 tap.
 
@@ -206,16 +211,19 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 ├── docs/screenshots/        # Desktop & mobile screenshots embedded in this README
 ├── public/
 │   ├── boot-init.js         # Nonced theme migration & Service Worker bootstrap (zero inline scripts)
-│   ├── icons/               # Lunaris & Solis SVG PWA icons
+│   ├── icons/               # Lunaris & Solis SVG + PNG PWA & iOS apple-touch icons
+│   ├── og-lunaris.png       # 1200×630 Open Graph / Twitter social card for Lunaris
+│   ├── og-solis.png         # 1200×630 Open Graph / Twitter social card for Solis
+│   ├── og-lunaris-solis.png # 1200×630 Split Day/Night editorial social banner
 │   ├── manifest.webmanifest # Lunaris PWA manifest
 │   ├── writer-manifest.webmanifest # Solis standalone PWA manifest
 │   └── sw.js                # Controlled-update & notificationclick Service Worker (lunaris-solis-v0.7.0)
 ├── scripts/
-│   └── smoke-live.mjs       # Live production verifier (CSP nonces, SW cache, BYOK 401s, SSRF 400, 410)
+│   └── smoke-live.mjs       # Live production verifier (CSP nonces, OG cards, SW cache, BYOK 401s, SSRF 400, 410)
 ├── src/
 │   ├── proxy.ts             # Next.js 16 per-request cryptographic nonce CSP proxy
 │   ├── app/
-│   │   ├── api/             # BYOK Gemini Interactions routes, SSRF-hardened /api/rss, vault-sync, retired device-sync (410)
+│   │   ├── api/             # BYOK Gemini Interactions, TTS, Transcribe, Live token, SSRF-hardened /api/rss, retired device-sync (410)
 │   │   ├── writer/          # Embedded /writer route + SSR metadata for Solis
 │   │   ├── globals.css      # Theme tokens (including midnight-slate & eclipse-oled) & modern web styles
 │   │   └── page.tsx         # Lunaris workspace root (switches to Solis when APP_MODE=writer)
@@ -235,7 +243,7 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ## ⚡ Deploy to Vercel
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FAnd3rsonTorres%2Fobsidian-reader-pwa)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FAnd3rsonTorres%2Flunaris-solis)
 
 Create one deployment for **Lunaris** (`NEXT_PUBLIC_APP_MODE=reader`) and, optionally, a second project pointing to the same repo for **Solis** (`NEXT_PUBLIC_APP_MODE=writer`).
 
@@ -257,8 +265,8 @@ Create one deployment for **Lunaris** (`NEXT_PUBLIC_APP_MODE=reader`) and, optio
 
 ### Commands
 ```bash
-git clone https://github.com/And3rsonTorres/obsidian-reader-pwa.git
-cd obsidian-reader-pwa
+git clone https://github.com/And3rsonTorres/lunaris-solis.git
+cd lunaris-solis
 cp .env.example .env.local   # optional — defaults work out of the box
 npm install
 npm run dev
@@ -297,7 +305,7 @@ Open `http://localhost:3000` for **Lunaris** and `http://localhost:3000/writer` 
 To keep Lunaris &amp; Solis fast, private, and maintainable for years, the following are **deliberately left out**:
 
 - **No Hosted User Accounts or Cloud Database:** Your books, notes, and drafts never sit on a central multi-tenant server; sync is strictly optional Pure BYOK (your own encrypted Turso DB).
-- **No Rigid Folder-Tree / Graph PKM Complexity:** The Messy Vault stays intentionally flat and search-first (`#tags` + `[[links]]`) rather than maintaining a heavy 2D/3D graph or nested folder taxonomy.
+- **No Rigid Folder-Tree / Graph PKM Complexity:** The Brain Vault stays intentionally flat and search-first (`#tags` + `[[links]]`) rather than maintaining a heavy 2D/3D graph or nested folder taxonomy.
 - **No Centralized Web Push Server:** Zero background tracking or push relays; reminders run locally with in-app toast banners, OS alerts, and `.ics` calendar exports.
 
 ---

@@ -43,7 +43,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
             <li><strong>Multi-Format Reader:</strong> EPUB, PDF, Audiobooks, Comics (CBZ), RSS Podcasts, and plain Markdown.</li>
             <li><strong>Local-First &amp; Offline:</strong> Works 100% offline via Service Worker &amp; IndexedDB, with optional encrypted Turso sync.</li>
-            <li><strong>Messy Vault:</strong> Open Markdown notes, <code className="text-purple-300">[[wikilinks]]</code>, and <code className="text-purple-300">#tags</code> in a flat, search-first stream — zero folder anxiety.</li>
+            <li><strong>Brain Vault:</strong> Open Markdown notes, <code className="text-purple-300">[[wikilinks]]</code>, and <code className="text-purple-300">#tags</code> in a flat, search-first stream — zero folder anxiety.</li>
           </ul>
         </div>
       )
@@ -89,7 +89,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           </p>
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
             <li><strong>Interactive Transcripts:</strong> Click any word or cue in the transcript to jump audio playback instantly to that timestamp.</li>
-            <li><strong>1-Click Quote Extraction:</strong> Highlight a spoken quote and capture it into your Messy Vault with a <code className="text-purple-300">[[BookTitle#t=mm:ss]]</code> backlink!</li>
+            <li><strong>1-Click Quote Extraction:</strong> Highlight a spoken quote and capture it into your Brain Vault with a <code className="text-purple-300">[[BookTitle#t=mm:ss]]</code> backlink!</li>
             <li><strong>Built-in Text-to-Speech:</strong> Listen to any EPUB or PDF book using browser speech synthesis with word follow-along.</li>
             <li><strong>Media Controls:</strong> Pitch-preserved speeds (0.5x - 2.5x), sleep timers, and MediaSession lockscreen integration.</li>
           </ul>
@@ -97,8 +97,8 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
       )
     },
     {
-      title: "Split Capture & Messy Vault",
-      badge: "Messy Vault",
+      title: "Split Capture & Brain Vault",
+      badge: "Brain Vault",
       icon: <FileText className="w-5 h-5 text-sky-400" />,
       content: (
         <div className="space-y-2">

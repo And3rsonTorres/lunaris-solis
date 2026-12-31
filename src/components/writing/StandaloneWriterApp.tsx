@@ -806,7 +806,7 @@ export const StandaloneWriterApp: React.FC = () => {
       path: `Daily Reading Log - ${todayKey}.md`,
       content: generateDailyReadingMarkdownNote(habitStats, habitGoal),
       tags: ['reading-log', 'writing-studio', 'habits', 'daily-notes'],
-      links: ['Obsidian Vault', 'Habit Meter'],
+      links: ['Brain Vault', 'Habit Meter'],
       backlinks: [],
       createdAt: Date.now(),
       updatedAt: Date.now()

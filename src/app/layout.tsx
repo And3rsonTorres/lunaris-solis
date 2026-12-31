@@ -24,10 +24,11 @@ export const metadata: Metadata = isWriterMode
           "A calm bidirectional reading-and-writing rhythm: capture highlights in Lunaris, reflect in Solis with focus sprints, open Markdown notes, Audio Reflections, and E2EE sync.",
         images: [
           {
-            url: "/icons/solis-icon.svg",
-            width: 512,
-            height: 512,
-            alt: "Solis Sunlit Writing Studio",
+            url: "/og-solis.png",
+            width: 1200,
+            height: 630,
+            type: "image/png",
+            alt: "Solis — Sunlit Writing Studio paired with Lunaris",
           },
         ],
       },
@@ -35,8 +36,8 @@ export const metadata: Metadata = isWriterMode
         card: "summary_large_image",
         title: "Solis ☀ — Sunlit Writing Studio",
         description:
-          "Read at night, write in the morning (or reverse). Local-first writing studio paired with Lunaris.",
-        images: ["/icons/solis-icon.svg"],
+          "Read at night, write in the morning (or reverse). Local-first writing studio with Live Voice Talk It Out, Podcast Studio & E2EE sync.",
+        images: ["/og-solis.png"],
       },
       appleWebApp: {
         capable: true,
@@ -46,33 +47,34 @@ export const metadata: Metadata = isWriterMode
     }
   : {
       metadataBase: new URL(LUNARIS_ORIGIN),
-      title: "Lunaris ☾ — Quiet Night Reader & Messy Vault | Lunaris & Solis",
+      title: "Lunaris ☾ — Quiet Night Reader & Brain Vault | Lunaris & Solis",
       description:
-        "Read at night, write in the morning—or write in the morning, read at night. Lunaris is a calm, local-first EPUB, PDF, Audiobook, Comic & RSS Podcast reader with a flat, search-first Messy Vault paired with Solis Writer.",
+        "Read at night, write in the morning—or write in the morning, read at night. Lunaris is a calm, local-first EPUB, PDF, Audiobook, Comic & RSS Podcast reader with a flat, search-first Brain Vault paired with Solis Writer.",
       applicationName: "Lunaris",
       manifest: "/manifest.webmanifest",
       openGraph: {
         type: "website",
         url: LUNARIS_ORIGIN,
         siteName: "Lunaris · Lunaris & Solis",
-        title: "Lunaris ☾ — Quiet Reading, Capture & Messy Vault (Paired with Solis ☀)",
+        title: "Lunaris ☾ — Quiet Reading, Capture & Brain Vault (Paired with Solis ☀)",
         description:
-          "A calm bidirectional reading-and-writing rhythm: EPUB, PDF, Audiobooks, RSS Podcasts, and a search-first Messy Vault with open Markdown [[links]] and E2EE sync.",
+          "A calm bidirectional reading-and-writing rhythm: EPUB, PDF, Audiobooks, RSS Podcasts, and a search-first Brain Vault with open Markdown [[links]] and E2EE sync.",
         images: [
           {
-            url: "/icons/lunaris-icon.svg",
-            width: 512,
-            height: 512,
-            alt: "Lunaris Quiet Night Reader",
+            url: "/og-lunaris.png",
+            width: 1200,
+            height: 630,
+            type: "image/png",
+            alt: "Lunaris — Quiet Night Reader & Brain Vault paired with Solis",
           },
         ],
       },
       twitter: {
         card: "summary_large_image",
-        title: "Lunaris ☾ — Quiet Night Reader & Messy Vault",
+        title: "Lunaris ☾ — Quiet Night Reader & Brain Vault",
         description:
-          "Read at night, write in the morning (or reverse). Local-first multi-format reader & Messy Vault paired with Solis.",
-        images: ["/icons/lunaris-icon.svg"],
+          "Read at night, write in the morning (or reverse). Local-first multi-format reader, RSS Podcasts & Brain Vault paired with Solis.",
+        images: ["/og-lunaris.png"],
       },
       appleWebApp: {
         capable: true,
@@ -97,6 +99,8 @@ export default async function RootLayout({
 }>) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const iconHref = isWriterMode ? "/icons/solis-icon.svg" : "/icons/lunaris-icon.svg";
+  const iconPngHref = isWriterMode ? "/icons/solis-icon-192.png" : "/icons/lunaris-icon-192.png";
+  const appleTouchHref = isWriterMode ? "/icons/solis-apple-touch.png" : "/icons/lunaris-apple-touch.png";
   const defaultTheme = isWriterMode ? "solis-light" : "lunaris-dark";
   const defaultScheme = isWriterMode ? "light" : "dark";
   const themeKey = isWriterMode ? "solis-theme" : "lunaris-theme";
@@ -114,7 +118,8 @@ export default async function RootLayout({
         {/* eslint-disable-next-line @next/next/no-sync-scripts */}
         <script src="/boot-init.js" nonce={nonce} />
         <link rel="icon" href={iconHref} type="image/svg+xml" />
-        <link rel="apple-touch-icon" href={iconHref} />
+        <link rel="icon" href={iconPngHref} type="image/png" sizes="192x192" />
+        <link rel="apple-touch-icon" href={appleTouchHref} sizes="180x180" />
       </head>
       <body className="antialiased bg-[var(--bg-primary)] text-[var(--text-normal)] h-[100dvh] w-[100dvw] overflow-hidden flex flex-col">
         {children}

@@ -27,7 +27,7 @@ import {
 import { NotificationPreferences, WorkspaceSettings } from '@/types/workspace';
 import { isManagedTursoUrl } from '@/lib/turso/tursoClient';
 import { checkServerGeminiAvailable } from '@/lib/ai/geminiClient';
-import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
+import { LunarisSolisLockup } from '@/components/common/BrandMark';
 import {
   buildReminderCalendarIcs,
   getNotificationPermissionState,
@@ -37,7 +37,7 @@ import {
 } from '@/lib/notifications/notificationEngine';
 
 const CREATOR_GITHUB_URL = 'https://github.com/And3rsonTorres';
-const REPO_URL = 'https://github.com/And3rsonTorres/obsidian-reader-pwa';
+const REPO_URL = 'https://github.com/And3rsonTorres/lunaris-solis';
 
 const OPEN_SOURCE_CREDITS: ReadonlyArray<{ name: string; role: string; url: string }> = [
   { name: 'Next.js', role: 'App Router & Turbopack', url: 'https://nextjs.org' },
@@ -826,28 +826,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-3">
-              <div className="flex items-start gap-3">
-                <div className="flex items-center -space-x-2 shrink-0 pt-0.5" aria-hidden="true">
-                  <LunarisLogo className="w-7 h-7 rounded-full ring-2 ring-[var(--bg-primary)]" />
-                  <SolisLogo className="w-7 h-7 rounded-full ring-2 ring-[var(--bg-primary)]" />
-                </div>
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-xs font-bold text-[var(--text-normal)]">
-                    Lunaris &amp; Solis
-                  </div>
-                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                    Created by{' '}
-                    <a
-                      href={CREATOR_GITHUB_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-semibold text-[var(--accent)] hover:underline"
-                    >
-                      Anderson Torres (@And3rsonTorres)
-                    </a>
-                    . Built for a calm, local-first reading-to-writing loop where your books, highlights, and keys always stay yours.
-                  </p>
-                </div>
+              <div className="space-y-2">
+                <LunarisSolisLockup />
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  Created by{' '}
+                  <a
+                    href={CREATOR_GITHUB_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    Anderson Torres (@And3rsonTorres)
+                  </a>
+                  . Built for a calm, local-first Day &amp; Night reading-and-writing loop where your books, highlights, drafts, and keys always stay yours.
+                </p>
               </div>
 
               <div className="flex flex-wrap gap-1.5 text-[11px]">
@@ -894,16 +886,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <p className="text-[11px] text-[var(--text-faint)] leading-relaxed">
-                Inspired by{' '}
-                <a
-                  href="https://obsidian.md"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[var(--text-muted)] hover:text-[var(--text-normal)] underline decoration-dotted underline-offset-2"
-                >
-                  Obsidian
-                </a>
-                &apos;s plain-text <code className="font-mono">[[wikilink]]</code> vault workflow, with optional cover metadata enriched via Open Library and the iTunes Search API.
+                Built on open, plain-text Markdown (<code className="font-mono">[[wikilinks]]</code>, <code className="font-mono">#tags</code>, and <code className="font-mono">.md</code> export) for lifelong portability with zero vendor lock-in, plus optional cover enrichment via Open Library and the iTunes Search API.
               </p>
 
               <details className="mwg-details pt-2 border-t border-[var(--border-subtle)]">

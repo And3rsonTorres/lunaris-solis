@@ -40,7 +40,7 @@ export const WRITING_BADGES: WritingBadge[] = [
   {
     id: 'first-ink',
     title: 'First Ink',
-    description: 'Rated and saved your first writing draft into the Obsidian Vault.',
+    description: 'Rated and saved your first writing draft into your Brain Vault.',
     icon: '✒️',
   },
   {
@@ -369,7 +369,7 @@ export function generateDailyQuests(params: {
       title: `Bridge [[${itemA}]] & [[${itemB}]]`,
       category: 'vault-synthesis',
       targetPillar: 'volume',
-      prompt: `Your Obsidian vault thrives on unexpected bridges. Write a short synthesis note linking [[${itemA}]] and [[${itemB}]]: what shared tension, metaphor, or mental model connects them?`,
+      prompt: `Your Brain Vault thrives on unexpected bridges. Write a short synthesis note linking [[${itemA}]] and [[${itemB}]]: what shared tension, metaphor, or mental model connects them?`,
       xpReward: 125,
       minWords: 120,
       sourceNoteTitle: itemA,
@@ -399,7 +399,7 @@ export function generateDailyQuests(params: {
       title: 'Seed Your First Evergreen Concept',
       category: 'vault-synthesis',
       targetPillar: 'volume',
-      prompt: 'Your vault is a clean slate—begin your Obsidian notes by writing a 120-word evergreen note on a principle you live by. Add two [[wikilinks]] to future ideas you want to explore.',
+      prompt: 'Your vault is a clean slate—begin your Commonplace notes by writing a 120-word evergreen note on a principle you live by. Add two [[wikilinks]] to future ideas you want to explore.',
       xpReward: 110,
       minWords: 100,
       wikilinks: ['Mental Models', 'Craft'],
@@ -828,18 +828,18 @@ export function generateWeeklyAssessmentIcs(entries: WritingEntry[]): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Obsidian Reader Atelier//Writing Studio//EN',
+    'PRODID:-//Lunaris & Solis//Solis Writing Studio//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-TIMEZONE:${tz}`,
     'BEGIN:VEVENT',
-    `UID:atelier-weekly-assessment-${now.getTime()}@obsidian-reader-pwa`,
+    `UID:atelier-weekly-assessment-${now.getTime()}@lunaris-solis`,
     `DTSTAMP:${dtStampUtc}`,
     `DTSTART;TZID=${tz}:${startLocalStr}`,
     `DTEND;TZID=${tz}:${endLocalStr}`,
     'RRULE:FREQ=WEEKLY;BYDAY=SU',
-    'SUMMARY:Atelier 10-Min Weekly Writing Assessment (+250 XP)',
-    `DESCRIPTION:Scheduled in ${tz}. Open Obsidian Reader PWA -> Writing Studio to complete your 10-minute style calibration trial and keep your reading & writing streak alive.`,
+    'SUMMARY:Solis 10-Min Weekly Writing Assessment (+250 XP)',
+    `DESCRIPTION:Scheduled in ${tz}. Open Solis Writing Studio to complete your 10-minute style calibration trial and keep your reading & writing streak alive.`,
     'END:VEVENT',
   ];
 
@@ -864,7 +864,7 @@ export function generateWeeklyAssessmentIcs(entries: WritingEntry[]): string {
     }
     lines.push(
       'BEGIN:VEVENT',
-      `UID:atelier-session-${entry.id}@obsidian-reader-pwa`,
+      `UID:atelier-session-${entry.id}@lunaris-solis`,
       `DTSTAMP:${dtStampUtc}`,
       `DTSTART;TZID=${tz}:${eStart}`,
       `DTEND;TZID=${tz}:${eEnd}`,

@@ -121,7 +121,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             onClick={() => setActiveTab('explorer')}
             className={`p-1.5 rounded transition-colors ${activeTab === 'explorer' ? 'text-[var(--text-normal)] bg-[var(--bg-tertiary)]' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
-            title="Vault — Messy Vault Stream"
+            title="Vault — Brain Vault Stream"
           >
             <FileText className="w-3.5 h-3.5" />
           </button>
@@ -180,7 +180,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={activeTab === 'books' ? "Filter books & audio..." : "Search Messy Vault (#tags, [[links]])..."}
+            placeholder={activeTab === 'books' ? "Filter books & audio..." : "Search Brain Vault (#tags, [[links]])..."}
             className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] placeholder-[var(--text-faint)] text-xs pl-7 pr-2 py-1.5 rounded border border-[var(--border-subtle)] focus:outline-none focus:border-[var(--accent)] transition-colors"
           />
         </div>
@@ -288,7 +288,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         )}
 
-        {/* VAULT (FLAT MESSY VAULT STREAM) TAB */}
+        {/* VAULT (FLAT BRAIN VAULT STREAM) TAB */}
         {activeTab === 'explorer' && (
           <div className="space-y-1">
             <div className="px-2 py-1 space-y-0.5">
@@ -305,7 +305,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 )}
               </div>
               <p className="text-[10px] text-[var(--text-faint)] leading-snug">
-                Messy Vault · Flat, search-first stream for highlights, rough reflections &amp; [[links]].
+                Brain Vault · Flat, search-first stream for highlights, rough reflections &amp; [[links]].
               </p>
             </div>
 
@@ -333,7 +333,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
             {filteredNotes.length === 0 ? (
               <div className="p-4 text-center text-[var(--text-muted)] space-y-1">
-                <p className="text-xs font-medium text-[var(--text-normal)]">Your Messy Vault is empty</p>
+                <p className="text-xs font-medium text-[var(--text-normal)]">Your Brain Vault is empty</p>
                 <p className="text-[11px] text-[var(--text-faint)]">Drop rough thoughts, quotes, or [[Book]] links — no folders required.</p>
                 <button
                   onClick={onCreateNote}

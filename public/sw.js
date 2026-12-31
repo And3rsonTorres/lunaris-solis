@@ -11,8 +11,10 @@ const PRECACHE_ASSETS = [
   '/writer-manifest.webmanifest',
   '/icons/lunaris-icon.svg',
   '/icons/solis-icon.svg',
-  '/vendor/input-switch-polyfill/index.js',
-  '/vendor/input-switch-polyfill/index.css'
+  '/icons/lunaris-icon-192.png',
+  '/icons/solis-icon-192.png',
+  '/vendor/input-switch-polyfill/input-switch-polyfill.js',
+  '/vendor/input-switch-polyfill/input-switch-polyfill.css'
 ];
 
 self.addEventListener('install', (event) => {

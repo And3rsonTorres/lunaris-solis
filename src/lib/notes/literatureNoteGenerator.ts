@@ -38,7 +38,7 @@ tags: [${tagsList.join(', ')}]
 progress: ${Math.round((book.progress || 0) * 100)}%
 created: ${today}
 updated: ${today}
-source: obsidian-reader-pwa
+source: lunaris-solis
 ${book.seriesTitle ? `series: "${book.seriesTitle}"\nepisode: ${book.episodeNumber || 1}` : ''}
 ---`;
 

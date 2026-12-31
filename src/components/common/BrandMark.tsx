@@ -89,3 +89,24 @@ export const SolisLogo: React.FC<LogoProps> = ({ className = 'w-6 h-6' }) => (
     <circle cx="33.5" cy="30.5" r="1.6" fill="#fffbeb" />
   </svg>
 );
+
+/**
+ * Lunaris & Solis — Unified Celestial Day/Night Brand Lockup
+ */
+export const LunarisSolisLockup: React.FC<{ compact?: boolean }> = ({ compact = false }) => (
+  <div className="inline-flex items-center gap-2">
+    <div className="flex items-center -space-x-1.5">
+      <LunarisLogo className={`${compact ? 'w-6 h-6' : 'w-8 h-8'} rounded-lg ring-1 ring-violet-500/35`} />
+      <SolisLogo className={`${compact ? 'w-6 h-6' : 'w-8 h-8'} rounded-lg ring-1 ring-amber-500/40`} />
+    </div>
+    <div className="leading-tight">
+      <div className={`${compact ? 'text-xs' : 'text-sm'} font-bold tracking-tight text-[var(--text-normal)] font-serif`}>
+        Lunaris &amp; Solis
+      </div>
+      <div className="text-[10px] text-[var(--text-faint)] tracking-wide">
+        ☾ Read at night · Write in the morning ☀
+      </div>
+    </div>
+  </div>
+);
+

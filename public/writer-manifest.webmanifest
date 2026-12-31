@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Solis — Sunlit Writing Studio",
   "short_name": "Solis",
-  "description": "Calm, sunlit local-first writing studio paired with Lunaris—focus sprints, Messy Vault citations, RSS & Audio Reflections, daily quests, and encrypted Turso sync.",
+  "description": "Calm, sunlit local-first writing studio paired with Lunaris—focus sprints, Brain Vault citations, RSS & Audio Reflections, daily quests, and encrypted Turso sync.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#fcfaf4",
@@ -10,16 +10,22 @@
   "orientation": "any",
   "icons": [
     {
-      "src": "/icons/solis-icon.svg",
+      "src": "/icons/solis-icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/solis-icon.svg",
+      "src": "/icons/solis-icon-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/solis-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
   ],
   "shortcuts": [

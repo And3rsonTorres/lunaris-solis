@@ -7,11 +7,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'),
 const expectedSwCache = `lunaris-solis-v${pkg.version}`;
 
 const HOSTS = [
-  { name: 'Lunaris', url: 'https://lunaris-reader.vercel.app', manifest: '/manifest.webmanifest' },
-  { name: 'Solis', url: 'https://solis-writer.vercel.app', manifest: '/writer-manifest.webmanifest' },
+  { name: 'Lunaris', url: 'https://lunaris-reader.vercel.app', manifest: '/manifest.webmanifest', ogImage: '/og-lunaris.png' },
+  { name: 'Solis', url: 'https://solis-writer.vercel.app', manifest: '/writer-manifest.webmanifest', ogImage: '/og-solis.png' },
 ];
 
-async function verifyHost({ name, url, manifest }) {
+async function verifyHost({ name, url, manifest, ogImage }) {
   const [r1, r2] = await Promise.all([fetch(`${url}/`), fetch(`${url}/`)]);
   assert.equal(r1.status, 200, `${name} / expected 200, got ${r1.status}`);
 
@@ -28,10 +28,11 @@ async function verifyHost({ name, url, manifest }) {
   const title = (html.match(/<title>([^<]+)<\/title>/i) || [])[1] || '';
   assert.ok(!/obsidian/i.test(title), `${name} title still contains legacy Obsidian branding: ${title}`);
 
-  const [swRes, bootRes, manifestRes, gemGetRes] = await Promise.all([
+  const [swRes, bootRes, manifestRes, ogRes, gemGetRes] = await Promise.all([
     fetch(`${url}/sw.js`),
     fetch(`${url}/boot-init.js`),
     fetch(`${url}${manifest}`),
+    fetch(`${url}${ogImage}`),
     fetch(`${url}/api/gemini`),
   ]);
 
@@ -44,6 +45,11 @@ async function verifyHost({ name, url, manifest }) {
   assert.ok(bootText.includes('midnight-slate') && bootText.includes('eclipse-oled'), `${name} /boot-init.js missing theme migration`);
 
   assert.equal(manifestRes.status, 200, `${name} ${manifest} expected 200`);
+  assert.equal(ogRes.status, 200, `${name} ${ogImage} expected 200`);
+  assert.ok(
+    (ogRes.headers.get('content-type') || '').includes('image/png'),
+    `${name} ${ogImage} expected image/png content-type`
+  );
   const gemGet = await gemGetRes.json();
   assert.equal(gemGet.mode, 'byok', `${name} /api/gemini expected pure BYOK mode`);
   assert.equal(gemGet.model, 'gemini-4-hydrogen', `${name} /api/gemini expected gemini-4-hydrogen`);

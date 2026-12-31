@@ -342,7 +342,7 @@ Connected to:
     path: 'Reading List 2026.md',
     content: `# Reading List 2026
 
-Active books in Obsidian Reader:
+Active books in Lunaris Reader:
 - [x] [[The Metamorphosis]] by Franz Kafka #fiction
 - [ ] [[Deep Work & Cognitive Flow]] #deep-work
 - [ ] [[Principles of Systems Thinking]] #systems

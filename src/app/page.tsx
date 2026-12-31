@@ -1368,7 +1368,7 @@ function ObsidianReaderWorkspace() {
         id: 'card-init-2',
         bookTitle: 'Building a Second Brain',
         sourceQuote: 'Your mind is for having ideas, not holding them.',
-        front: 'What is the primary purpose of capturing highlights and rough notes in a flat Messy Vault?',
+        front: 'What is the primary purpose of capturing highlights and rough notes in a flat Brain Vault?',
         back: 'Externalizing ideas frees cognitive working memory for creative synthesis and associative thinking rather than anxious retention.',
         citation: 'Introduction: The Second Brain Method',
         interval: 1,
@@ -1376,7 +1376,7 @@ function ObsidianReaderWorkspace() {
         easeFactor: 2.5,
         nextReviewDate: todayStr,
         createdAt: Date.now(),
-        tags: ['pkm', 'obsidian', 'knowledge']
+        tags: ['brain-vault', 'notes', 'knowledge']
       }
     ];
     await dbSaveFlashcards(initialCards);
@@ -1549,7 +1549,7 @@ function ObsidianReaderWorkspace() {
     document.title =
       reading && selectedBook?.title
         ? `${selectedBook.title} | Lunaris`
-        : 'Lunaris ☾ — Quiet Night Reader & Messy Vault';
+        : 'Lunaris ☾ — Quiet Night Reader & Brain Vault';
   }, [activeView, selectedBook?.title]);
 
   // Auto-hide the gentle welcome-back pill after auto-reopening the last book
@@ -2458,7 +2458,7 @@ function ObsidianReaderWorkspace() {
       path: `Daily Reading Log - ${todayKey}.md`,
       content: markdownContent,
       tags: ['reading-log', 'habits', 'daily-notes'],
-      links: ['Obsidian Vault', 'Habit Meter'],
+      links: ['Brain Vault', 'Habit Meter'],
       backlinks: [],
       createdAt: Date.now(),
       updatedAt: Date.now()
@@ -2677,7 +2677,7 @@ function ObsidianReaderWorkspace() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `obsidian-vault-${getLocalTodayIso()}.vaultsync`;
+    a.download = `lunaris-vault-${getLocalTodayIso()}.vaultsync`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -3326,7 +3326,7 @@ function ObsidianReaderWorkspace() {
       <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#111119] text-purple-300 font-mono text-sm">
         <div className="flex flex-col items-center gap-3.5">
           <LunarisLogo className="w-12 h-12 animate-pulse" />
-          <span className="tracking-wide">Opening Lunaris ☾ — Night Reading &amp; Messy Vault...</span>
+          <span className="tracking-wide">Opening Lunaris ☾ — Night Reading &amp; Brain Vault...</span>
         </div>
       </div>
     );
