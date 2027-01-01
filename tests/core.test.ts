@@ -33,6 +33,11 @@ import {
   recordDraftWordChange,
 } from '@/lib/writing/talkItOutGate';
 import { mergeTalkItOutSessions } from '@/lib/storage/idb';
+import {
+  decodeBrainVaultCapture,
+  encodeBrainVaultCapture,
+  formatBrainVaultCaptureNote,
+} from '@/lib/appLinks';
 import type { Book, BookHighlight } from '@/types/book';
 
 const repoRoot = process.cwd();
@@ -411,6 +416,45 @@ test('Solis Write-to-Unlock (+75 typed words, excludes auto-insert, 2h/morning r
   );
   assert.equal(mergedSessions.length, 1);
   assert.equal(mergedSessions[0].id, 'talk-keep');
+});
+
+// 10. Vespera -> Lunaris Brain Vault #capture= (LUNCAP1_) handoff & sanitization
+test('LUNCAP1_ Brain Vault capture round-trips cleanly, rejects javascript: URLs & formats Markdown', () => {
+  const token = encodeBrainVaultCapture({
+    title: 'Attention & Quiet Commutes',
+    sourceTitle: 'Deep Questions Ep. 42',
+    sourceUrl: 'https://example.com/episodes/42',
+    timestampLabel: '14:32',
+    quoteText: 'Walking without notifications lets half-formed thoughts connect.',
+    bodyMarkdown: '- Key idea: separate capture from editing.',
+    tags: ['#Podcast', 'Vespera!', 'deep work'],
+    source: 'vespera',
+  });
+  assert.ok(token && token.startsWith('LUNCAP1_'));
+
+  const decoded = decodeBrainVaultCapture(token);
+  assert.ok(decoded);
+  assert.equal(decoded.title, 'Attention & Quiet Commutes');
+  assert.equal(decoded.sourceTitle, 'Deep Questions Ep. 42');
+  assert.equal(decoded.sourceUrl, 'https://example.com/episodes/42');
+  assert.equal(decoded.timestampLabel, '14:32');
+  assert.deepEqual(decoded.tags, ['podcast', 'vespera', 'deep-work']);
+
+  // Reject unsafe URL schemes and bad prefixes
+  const xssToken = encodeBrainVaultCapture({
+    title: 'Unsafe Link Test',
+    sourceUrl: 'javascript:alert(1)',
+    source: 'vespera',
+  });
+  assert.equal(decodeBrainVaultCapture(xssToken)?.sourceUrl, undefined);
+  assert.equal(decodeBrainVaultCapture('INVALID_abc'), null);
+
+  const note = formatBrainVaultCaptureNote(decoded, '2026-12-31');
+  assert.ok(note.content.includes('source: vespera'));
+  assert.ok(note.content.includes('> [!QUOTE] Captured Passage'));
+  assert.ok(note.content.includes('[[Deep Questions Ep. 42]]'));
+  assert.ok(note.content.includes('`14:32`'));
+  assert.ok(note.tags.includes('brain-vault') && note.tags.includes('vespera'));
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

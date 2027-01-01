@@ -60,6 +60,8 @@ import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import {
   IS_WRITER_APP,
   buildCrossAppUrl,
+  decodeBrainVaultCapture,
+  formatBrainVaultCaptureNote,
   navigateToCompanionApp,
   SolisReflectionPayload
 } from '@/lib/appLinks';
@@ -874,6 +876,34 @@ function ObsidianReaderWorkspace() {
         const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
         requestedNoteId = urlParams.get('noteId');
 
+        let capturedIncomingNote: VaultNote | null = null;
+        const captureToken = hashParams.get('capture');
+        if (captureToken) {
+          const decodedCapture = decodeBrainVaultCapture(captureToken);
+          if (decodedCapture) {
+            const draft = formatBrainVaultCaptureNote(decodedCapture, getLocalTodayIso());
+            const now = Date.now();
+            capturedIncomingNote = {
+              id: draft.id,
+              title: draft.title,
+              path: draft.path,
+              content: draft.content,
+              tags: draft.tags,
+              links: draft.links,
+              backlinks: [],
+              createdAt: now,
+              updatedAt: now,
+            };
+            await dbSaveNote(capturedIncomingNote);
+            setNotes((prev) => [capturedIncomingNote!, ...prev.filter((n) => n.id !== capturedIncomingNote!.id)]);
+            setSelectedNote(capturedIncomingNote);
+            setPrimaryHub('vault');
+            setActiveView('note-editor');
+          }
+          // Immediately scrub the #capture= payload from URL / browser history
+          window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+        }
+
         // 1. Silent 1-tap handoff from linked Atelier Writer PWA (#handoff=OBSYNC1_...)
         const handoffToken = hashParams.get('handoff');
         if (handoffToken) {
@@ -891,7 +921,7 @@ function ObsidianReaderWorkspace() {
             setIsTursoConnected(true);
           }
           window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
-        } else {
+        } else if (!captureToken) {
           // 2. Explicit Device Sync QR / Magic Link (#sync=... or ?sync=...)
           const codeParam =
             hashParams.get('sync') ||
@@ -912,7 +942,9 @@ function ObsidianReaderWorkspace() {
         }
 
         const viewParam = urlParams.get('view');
-        if (viewParam === 'writing-studio') {
+        if (capturedIncomingNote) {
+          // Already navigated directly to the captured Brain Vault note
+        } else if (viewParam === 'writing-studio') {
           setPrimaryHub('writing');
           setActiveView('writing-studio');
         } else if (viewParam === 'habits') {
@@ -1049,11 +1081,37 @@ function ObsidianReaderWorkspace() {
     init();
   }, [enqueueBackgroundEnrichment]);
 
-  // Listen for #sync= Magic Link hash changes when the PWA tab is already open
+  // Listen for #sync= Magic Link and #capture= Brain Vault hash changes when the PWA tab is already open
   useEffect(() => {
-    const handleHashSync = () => {
+    const handleHashSync = async () => {
       if (typeof window === 'undefined' || !window.location.hash) return;
       const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const captureToken = hashParams.get('capture');
+      if (captureToken) {
+        const decodedCapture = decodeBrainVaultCapture(captureToken);
+        if (decodedCapture) {
+          const draft = formatBrainVaultCaptureNote(decodedCapture, getLocalTodayIso());
+          const now = Date.now();
+          const newNote: VaultNote = {
+            id: draft.id,
+            title: draft.title,
+            path: draft.path,
+            content: draft.content,
+            tags: draft.tags,
+            links: draft.links,
+            backlinks: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+          await dbSaveNote(newNote);
+          setNotes((prev) => [newNote, ...prev.filter((n) => n.id !== newNote.id)]);
+          setSelectedNote(newNote);
+          setPrimaryHub('vault');
+          setActiveView('note-editor');
+        }
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+        return;
+      }
       const codeParam = hashParams.get('sync') || hashParams.get('code');
       if (codeParam) {
         setSyncInitialCode(codeParam);
@@ -1061,8 +1119,11 @@ function ObsidianReaderWorkspace() {
         window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
       }
     };
-    window.addEventListener('hashchange', handleHashSync);
-    return () => window.removeEventListener('hashchange', handleHashSync);
+    const listener = () => {
+      void handleHashSync();
+    };
+    window.addEventListener('hashchange', listener);
+    return () => window.removeEventListener('hashchange', listener);
   }, []);
 
   // Sync native Clear Slate <dialog> open/close state via showModal()

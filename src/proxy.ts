@@ -46,7 +46,7 @@ export const config = {
      */
     {
       source:
-        '/((?!api|_next/static|_next/image|favicon.ico|sw\\.js|boot-init\\.js|pdf\\.worker\\.min\\.mjs|manifest\\.webmanifest|writer-manifest\\.webmanifest|og-[^/]+\\.png|icons/|vendor/).*)',
+        '/((?!api|_next/static|_next/image|favicon.ico|sw\\.js|boot-init\\.js|pdf\\.worker\\.min\\.mjs|manifest\\.webmanifest|writer-manifest\\.webmanifest|og-[^/]+\\.png|\\.well-known/assetlinks\\.json|icons/|vendor/).*)',
       missing: [
         { type: 'header', key: 'next-router-prefetch' },
         { type: 'header', key: 'purpose', value: 'prefetch' },

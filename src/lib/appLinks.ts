@@ -104,11 +104,153 @@ export function decodeReflectionPayload(raw: string | null | undefined): SolisRe
   }
 }
 
+export interface BrainVaultCapturePayload {
+  title: string;
+  sourceTitle?: string;
+  sourceUrl?: string;
+  timestampLabel?: string;
+  quoteText?: string;
+  bodyMarkdown?: string;
+  tags?: string[];
+  source?: 'vespera' | 'rss' | 'podcast' | 'solis' | 'external';
+}
+
+const CAPTURE_PREFIX = 'LUNCAP1_';
+
+function sanitizeHttpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 1024);
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeCaptureTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const clean = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const slug = item
+      .trim()
+      .toLowerCase()
+      .replace(/^#+/, '')
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32);
+    if (slug) clean.add(slug);
+    if (clean.size >= 8) break;
+  }
+  return Array.from(clean);
+}
+
+/**
+ * Encodes a quote/audio note handoff into a client-only URL #capture= token
+ * for Lunaris Brain Vault (never logged by HTTP servers; scrubbed on arrival).
+ */
+export function encodeBrainVaultCapture(payload: BrainVaultCapturePayload): string | null {
+  const title = payload.title?.trim();
+  if (!title) return null;
+  const trimmed: BrainVaultCapturePayload = {
+    title: title.slice(0, 160),
+    sourceTitle: payload.sourceTitle?.trim().slice(0, 160) || undefined,
+    sourceUrl: sanitizeHttpsUrl(payload.sourceUrl),
+    timestampLabel: payload.timestampLabel?.trim().slice(0, 32) || undefined,
+    quoteText: payload.quoteText?.trim().replace(/\s+/g, ' ').slice(0, 1200) || undefined,
+    bodyMarkdown: payload.bodyMarkdown?.trim().slice(0, 2400) || undefined,
+    tags: sanitizeCaptureTags(payload.tags),
+    source: payload.source,
+  };
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify(trimmed));
+    return `${CAPTURE_PREFIX}${toBase64Url(bytes)}`;
+  } catch {
+    return null;
+  }
+}
+
+export function decodeBrainVaultCapture(raw: string | null | undefined): BrainVaultCapturePayload | null {
+  if (!raw || !raw.startsWith(CAPTURE_PREFIX)) return null;
+  try {
+    const bytes = fromBase64Url(raw.slice(CAPTURE_PREFIX.length));
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Partial<BrainVaultCapturePayload> | null;
+    if (!parsed || typeof parsed.title !== 'string' || !parsed.title.trim()) return null;
+    const allowedSources = new Set(['vespera', 'rss', 'podcast', 'solis', 'external']);
+    return {
+      title: parsed.title.trim().slice(0, 160),
+      sourceTitle: typeof parsed.sourceTitle === 'string' ? parsed.sourceTitle.trim().slice(0, 160) : undefined,
+      sourceUrl: sanitizeHttpsUrl(parsed.sourceUrl),
+      timestampLabel: typeof parsed.timestampLabel === 'string' ? parsed.timestampLabel.trim().slice(0, 32) : undefined,
+      quoteText: typeof parsed.quoteText === 'string' ? parsed.quoteText.trim().slice(0, 1200) : undefined,
+      bodyMarkdown: typeof parsed.bodyMarkdown === 'string' ? parsed.bodyMarkdown.trim().slice(0, 2400) : undefined,
+      tags: sanitizeCaptureTags(parsed.tags),
+      source:
+        typeof parsed.source === 'string' && allowedSources.has(parsed.source)
+          ? (parsed.source as BrainVaultCapturePayload['source'])
+          : 'external',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatBrainVaultCaptureNote(
+  payload: BrainVaultCapturePayload,
+  todayIso: string
+): { id: string; title: string; path: string; content: string; tags: string[]; links: string[] } {
+  const safeTitle = payload.title.replace(/[\\/:*?"<>|]/g, '').trim() || `Captured Note ${todayIso}`;
+  const tags = Array.from(new Set(['brain-vault', ...(payload.tags || []), payload.source || 'podcast']));
+  const links = payload.sourceTitle ? [payload.sourceTitle] : [];
+
+  const fmLines = [
+    '---',
+    `title: "${safeTitle.replace(/"/g, '\\"')}"`,
+    `created: ${todayIso}`,
+    `source: ${payload.source || 'vespera'}`,
+    ...(payload.sourceTitle ? [`from: "${payload.sourceTitle.replace(/"/g, '\\"')}"`] : []),
+    ...(payload.timestampLabel ? [`timestamp: "${payload.timestampLabel.replace(/"/g, '\\"')}"`] : []),
+    ...(payload.sourceUrl ? [`url: "${payload.sourceUrl}"`] : []),
+    `tags: [${tags.join(', ')}]`,
+    '---',
+  ];
+
+  const sections: string[] = [fmLines.join('\n'), `# ${safeTitle}`];
+  const metaParts: string[] = [];
+  if (payload.sourceTitle) metaParts.push(`**Source:** [[${payload.sourceTitle}]]`);
+  if (payload.timestampLabel) metaParts.push(`**Timestamp:** \`${payload.timestampLabel}\``);
+  if (payload.sourceUrl) metaParts.push(`[Open Episode](${payload.sourceUrl})`);
+  if (metaParts.length > 0) sections.push(metaParts.join(' · '));
+
+  if (payload.quoteText) {
+    sections.push(`> [!QUOTE] Captured Passage\n> ${payload.quoteText.replace(/\n/g, '\n> ')}`);
+  }
+  if (payload.bodyMarkdown) {
+    sections.push(`## Notes & Takeaways\n\n${payload.bodyMarkdown}`);
+  }
+  sections.push(tags.map((t) => `#${t}`).join(' '));
+
+  const suffix = Date.now().toString(36).slice(-4);
+  const id = `${safeTitle} (${todayIso}-${suffix}).md`;
+  return {
+    id,
+    title: safeTitle,
+    path: id,
+    content: sections.join('\n\n') + '\n',
+    tags,
+    links,
+  };
+}
+
 /**
  * Builds a deep-linked URL to the companion Reader or Writer Vercel app.
  * Uses the URL #hash fragment (never sent to HTTP servers or logs) to carry:
  *  - handoff=: short-lived (2-min) Base64URL BYOK Turso auto-pair token (when personal DB is configured)
  *  - reflect=: privacy-safe book/passage reflection payload for Solis
+ *  - capture=: privacy-safe audio/podcast quote capture payload for Lunaris Brain Vault
  */
 export function buildCrossAppUrl(
   target: 'reader' | 'writer',
