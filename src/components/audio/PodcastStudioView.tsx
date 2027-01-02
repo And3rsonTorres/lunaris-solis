@@ -237,6 +237,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const webSpeechRef = useRef<WebSpeechEpisodeController | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioRefreshSeq, setAudioRefreshSeq] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackMode, setPlaybackMode] = useState<'wav' | 'speech'>('wav');
   const [currentTime, setCurrentTime] = useState(0);
@@ -310,7 +311,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
     }
   }
 
-  // Load local WAV blob asynchronously whenever activeEpisode changes
+  // Load local WAV blob asynchronously whenever activeEpisode changes or a render/pull refreshes audio
   useEffect(() => {
     let revokedUrl: string | null = null;
     let cancelled = false;
@@ -318,24 +319,30 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
     if (!activeEpisodeId) return;
 
-    void getPodcastAudioBlob(activeEpisodeId).then((blob) => {
-      if (cancelled) return;
-      if (blob) {
-        const url = URL.createObjectURL(blob);
-        revokedUrl = url;
-        setAudioUrl(url);
-        setPlaybackMode('wav');
-      } else {
+    void getPodcastAudioBlob(activeEpisodeId)
+      .then((blob) => {
+        if (cancelled) return;
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          revokedUrl = url;
+          setAudioUrl(url);
+          setPlaybackMode('wav');
+        } else {
+          setAudioUrl(null);
+          setPlaybackMode('speech');
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
         setAudioUrl(null);
         setPlaybackMode('speech');
-      }
-    });
+      });
 
     return () => {
       cancelled = true;
       if (revokedUrl) URL.revokeObjectURL(revokedUrl);
     };
-  }, [activeEpisodeId, activeEpisodeHasAudio]);
+  }, [activeEpisodeId, activeEpisodeHasAudio, audioRefreshSeq]);
 
   // Derive active turn index for WAV playback without setState in an effect
   const displayTurnIdx = useMemo(() => {
@@ -479,13 +486,9 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
           updatedAt: Date.now(),
         };
         await onSaveEpisode(updated);
-        const nextUrl = URL.createObjectURL(blob);
-        setAudioUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev);
-          return nextUrl;
-        });
-        setPlaybackMode('wav');
         setDuration(durationSec);
+        setPlaybackMode('wav');
+        setAudioRefreshSeq((n) => n + 1);
         setStatusMessage(`Rendered ${formatSec(durationSec)} podcast audio (.wav) and cached locally in IndexedDB.`);
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
@@ -831,13 +834,9 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
         setErrorMessage('No encrypted .wav audio found in Turso for this episode yet.');
         return;
       }
-      const nextUrl = URL.createObjectURL(blob);
-      setAudioUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return nextUrl;
-      });
-      setPlaybackMode('wav');
       await onSaveEpisode({ ...ep, hasLocalAudio: true, cloudAudioSynced: true });
+      setPlaybackMode('wav');
+      setAudioRefreshSeq((n) => n + 1);
       setStatusMessage(`Downloaded & saved "${ep.title}" studio .wav locally from Turso!`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Could not pull audio from Turso.');
@@ -2061,7 +2060,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                           void onDeleteEpisode(ep.id);
                         }}
                         aria-label={`Delete ${ep.title}`}
-                        className="p-1 rounded hover:bg-rose-950/40 text-[var(--text-faint)] hover:text-rose-400 shrink-0"
+                        className="p-1 rounded-lg hover:bg-rose-500/12 text-[var(--text-faint)] hover:text-rose-500 transition-colors shrink-0"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
@@ -2072,7 +2071,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       </span>
                       <span>{ep.turns.length} turns</span>
                       {ep.hasLocalAudio && (
-                        <span className="text-emerald-400 font-medium">· .wav ({formatSec(ep.durationSec)})</span>
+                        <span className="text-emerald-500 font-semibold">· .wav ({formatSec(ep.durationSec)})</span>
                       )}
                     </div>
                   </div>
@@ -2103,12 +2102,12 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                         {countEpisodeWords(activeEpisode.turns)} words · {activeEpisode.turns.length} turns
                       </span>
                       {audioUrl ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/50 border border-emerald-700/40 text-emerald-300 text-[10px] font-medium">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/35 text-emerald-500 text-[10px] font-semibold">
                           Studio WAV ({activeEpisode.hostAVoice}
                           {FORMAT_META[activeEpisode.format].twoHost ? ` & ${activeEpisode.hostBVoice}` : ''})
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/40 border border-amber-700/40 text-amber-300 text-[10px] font-medium">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-500/35 text-amber-500 text-[10px] font-medium">
                           Browser Preview Voice · Render .wav for Gemini Studio Voices
                         </span>
                       )}
@@ -2122,7 +2121,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       {activeEpisode.showNotes.spoilerCapLabel && (
                         <span
                           data-testid="spoiler-free-badge"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/50 border border-emerald-700/40 text-emerald-300 text-[10px] font-medium"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/35 text-emerald-500 text-[10px] font-medium"
                         >
                           <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                           {activeEpisode.showNotes.spoilerCapLabel}
@@ -2137,7 +2136,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       <button
                         type="button"
                         onClick={() => renderAbortRef.current?.abort()}
-                        className="px-3 py-1.5 rounded-lg bg-rose-950/40 border border-rose-700/50 text-rose-300 font-medium text-[11px]"
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/12 border border-rose-500/35 text-rose-500 font-medium text-[11px]"
                       >
                         Cancel Render
                       </button>
@@ -2165,12 +2164,12 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                       disabled={Boolean(tursoUploadProgress)}
                       onClick={() => void handleUploadEpisodeToTurso(activeEpisode)}
                       title="Encrypt and upload this episode script & rendered .wav audio to your personal Turso DB"
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/45 text-sky-200 font-medium text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-500/12 hover:bg-sky-500/20 border border-sky-500/35 text-sky-500 font-medium text-[11px] flex items-center gap-1.5 disabled:opacity-50"
                     >
                       {tursoUploadProgress ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                       ) : activeEpisode.cloudAudioSynced ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                        <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
                       ) : (
                         <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
@@ -2190,7 +2189,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                         disabled={pullingAudioId === activeEpisode.id}
                         onClick={() => void handlePullEpisodeAudio(activeEpisode)}
                         title="Download and decrypt the rendered .wav audio from your Turso DB into local storage"
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/45 text-emerald-200 font-medium text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-500 font-medium text-[11px] flex items-center gap-1.5 disabled:opacity-50"
                       >
                         {pullingAudioId === activeEpisode.id ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />

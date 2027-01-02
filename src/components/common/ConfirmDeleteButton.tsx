@@ -73,8 +73,8 @@ export const ConfirmDeleteButton: React.FC<ConfirmDeleteButtonProps> = ({
       }}
       aria-label={ariaLabel}
       title={ariaLabel}
-      className={`touch-target sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center gap-1 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-950/35 transition-colors shrink-0 ${
-        compact ? 'p-1' : 'px-2 py-1.5 text-xs'
+      className={`touch-target sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center gap-1 rounded-lg text-[var(--text-faint)] hover:text-rose-500 hover:bg-rose-500/12 transition-colors shrink-0 ${
+        compact ? 'p-1.5' : 'px-2 py-1.5 text-xs'
       } ${className}`}
     >
       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />

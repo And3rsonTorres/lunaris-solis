@@ -2794,7 +2794,7 @@ Include 2 high-impact rewrites.`;
                     <button
                       type="button"
                       onClick={() => onOpenVaultNote(entry.noteId)}
-                      className="px-3 py-1.5 rounded-lg bg-purple-950/50 border border-purple-700/40 hover:bg-purple-900/50 text-xs text-purple-200"
+                      className="px-3 py-1.5 rounded-lg bg-[var(--accent)]/12 border border-[var(--accent)]/30 hover:bg-[var(--accent)]/20 text-xs font-medium text-[var(--accent)] transition-colors"
                     >
                       View in Brain Vault
                     </button>
@@ -2805,7 +2805,6 @@ Include 2 high-impact rewrites.`;
                           void onDeleteEntry(entry.id);
                         }}
                         ariaLabel={`Delete draft ${entry.title}`}
-                        className="border border-[var(--border-subtle)] bg-[var(--bg-primary)]"
                       />
                     )}
                   </div>

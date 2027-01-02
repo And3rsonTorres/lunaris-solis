@@ -157,6 +157,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     x: number;
     y: number;
     placement: 'above' | 'below';
+    isMobile?: boolean;
   } | null>(null);
 
   // Interactive toolbar when tapping an existing inline highlight
@@ -174,6 +175,9 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   const restoredBookKeyRef = useRef<string>('');
   const pointerTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const touchSwipeRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const selectedTextRef = useRef<string>('');
+  const toolbarInteractingRef = useRef<boolean>(false);
+  const clearSelectionTimerRef = useRef<number | null>(null);
 
   // Non-destructive highlight jump (captured once; reader is keyed by book id)
   const initialJumpRef = useRef<ReaderJumpTarget | null>(getJumpTargetForBook(jumpTarget, book.id));
@@ -506,8 +510,18 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   const syncTextSelection = useCallback(() => {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.toString().trim().length === 0) {
-      setSelectedText('');
-      setSelectionPos(null);
+      // On mobile, tapping a toolbar button can briefly collapse the OS selection before onClick fires.
+      if (toolbarInteractingRef.current) return;
+      if (clearSelectionTimerRef.current) window.clearTimeout(clearSelectionTimerRef.current);
+      clearSelectionTimerRef.current = window.setTimeout(() => {
+        if (toolbarInteractingRef.current) return;
+        const latest = window.getSelection();
+        if (!latest || latest.isCollapsed || latest.toString().trim().length === 0) {
+          selectedTextRef.current = '';
+          setSelectedText('');
+          setSelectionPos(null);
+        }
+      }, 220);
       return;
     }
     const container = chapterBodyRef.current;
@@ -517,15 +531,25 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     const text = selection.toString().trim();
     if (!text) return;
 
+    if (clearSelectionTimerRef.current) {
+      window.clearTimeout(clearSelectionTimerRef.current);
+      clearSelectionTimerRef.current = null;
+    }
+
     try {
       const range = selection.getRangeAt(0);
       const rect = range.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
       setActiveHighlight(null);
       setActiveHighlightPos(null);
+      selectedTextRef.current = text;
       setSelectedText(text);
-      setSelectionPos(clampFloatingToolbarPosition(rect));
+      setSelectionPos({
+        ...clampFloatingToolbarPosition(rect),
+        isMobile: typeof window !== 'undefined' && window.innerWidth < 768,
+      });
     } catch {
+      selectedTextRef.current = '';
       setSelectedText('');
       setSelectionPos(null);
     }
@@ -540,20 +564,23 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     document.addEventListener('selectionchange', onSelectionChange);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      if (clearSelectionTimerRef.current) window.clearTimeout(clearSelectionTimerRef.current);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
   }, [syncTextSelection]);
 
   // Create new highlight from current selection
   const createHighlight = (color: HighlightColor) => {
-    if (!selectedText) return;
+    const text = (selectedText || selectedTextRef.current).trim();
+    if (!text) return;
     onAddHighlight({
       bookId: book.id,
       chapterIndex: currentChapterIndex,
-      text: selectedText,
+      text,
       color,
       tags: [book.title.replace(/\s+/g, '-').toLowerCase()]
     });
+    selectedTextRef.current = '';
     setSelectedText('');
     setSelectionPos(null);
     window.getSelection()?.removeAllRanges();
@@ -1312,70 +1339,121 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
         </div>
       )}
 
-      {/* Floating Selection Tooltip (Viewport-clamped for mobile & desktop) */}
+      {/* Selection Highlight Toolbar — bottom-docked on mobile (clear of OS Copy popup), floating clamped on desktop */}
       {selectionPos && selectedText && (
         <div
-          className={`fixed -translate-x-1/2 ${
-            selectionPos.placement === 'above' ? '-translate-y-full' : ''
-          } bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-xl shadow-2xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in zoom-in-95`}
-          style={{ left: `${selectionPos.x}px`, top: `${selectionPos.y}px` }}
+          data-testid="reader-selection-toolbar"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            toolbarInteractingRef.current = true;
+          }}
+          onPointerDown={() => {
+            toolbarInteractingRef.current = true;
+            window.setTimeout(() => {
+              toolbarInteractingRef.current = false;
+            }, 400);
+          }}
+          className={
+            selectionPos.isMobile
+              ? 'fixed left-3 right-3 bottom-[max(4.5rem,env(safe-area-inset-bottom,1rem))] bg-[var(--bg-secondary)]/98 backdrop-blur-md text-[var(--text-normal)] border border-[var(--border-focus)] rounded-2xl shadow-2xl p-2.5 space-y-2 z-50 animate-in fade-in'
+              : `fixed -translate-x-1/2 ${
+                  selectionPos.placement === 'above' ? '-translate-y-full' : ''
+                } bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-xl shadow-2xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in zoom-in-95`
+          }
+          style={
+            selectionPos.isMobile
+              ? undefined
+              : { left: `${selectionPos.x}px`, top: `${selectionPos.y}px` }
+          }
         >
-          {HIGHLIGHT_COLORS.map(c => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => createHighlight(c.id)}
-              title={`Highlight ${c.label}`}
-              aria-label={`Highlight ${c.label}`}
-              className={`w-5 h-5 rounded-full ${c.swatchClass} hover:scale-110 transition-transform`}
-            />
-          ))}
-          <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5" />
-          {onOpenAskAi && (
-            <button
-              type="button"
-              onClick={() => onOpenAskAi(selectedText)}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
-            >
-              <Sparkles className="w-3 h-3 text-purple-100" />
-              <span>AI</span>
-            </button>
+          {selectionPos.isMobile && (
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--border-subtle)]/80">
+              <span className="text-[11px] font-serif italic text-[var(--text-muted)] truncate">
+                &ldquo;{selectedText}&rdquo;
+              </span>
+              <button
+                type="button"
+                aria-label="Clear text selection"
+                onClick={() => {
+                  selectedTextRef.current = '';
+                  setSelectedText('');
+                  setSelectionPos(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+                className="p-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] shrink-0"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => handleExportQuote(selectedText)}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-medium"
-          >
-            <Plus className="w-3 h-3" aria-hidden="true" />
-            <span>Quote</span>
-          </button>
-          {onReflectInSolis && (
-            <button
-              type="button"
-              onClick={() => {
-                const text = selectedText.trim();
-                const chLabel = currentChapter?.title || `Chapter ${currentChapterIndex + 1}`;
-                setSelectedText('');
-                setSelectionPos(null);
-                window.getSelection()?.removeAllRanges();
-                onReflectInSolis({
-                  bookId: book.id,
-                  bookTitle: book.title,
-                  bookAuthor: book.author,
-                  resumeSpot: `Chapter ${currentChapterIndex + 1}`,
-                  progressPct: Math.round(((currentChapterIndex + 1) / Math.max(1, chapters.length)) * 100),
-                  quoteText: text,
-                  quoteLocation: chLabel,
-                  source: 'selection',
-                });
-              }}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
-              title="Write your thoughts about this passage in Solis"
-            >
-              <Feather className="w-3 h-3" aria-hidden="true" />
-              <span>Solis</span>
-            </button>
-          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {HIGHLIGHT_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => createHighlight(c.id)}
+                  title={`Highlight ${c.label}`}
+                  aria-label={`Highlight ${c.label}`}
+                  className={`${
+                    selectionPos.isMobile ? 'w-7 h-7' : 'w-5 h-5'
+                  } rounded-full ${c.swatchClass} hover:scale-110 active:scale-95 transition-transform ring-1 ring-black/15`}
+                />
+              ))}
+            </div>
+
+            {!selectionPos.isMobile && <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5" />}
+
+            <div className="flex items-center gap-1.5">
+              {onOpenAskAi && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAskAi((selectedText || selectedTextRef.current).trim())}
+                  className="flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
+                >
+                  <Sparkles className="w-3 h-3 text-purple-100" aria-hidden="true" />
+                  <span>AI</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleExportQuote((selectedText || selectedTextRef.current).trim())}
+                className="flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-medium"
+              >
+                <Plus className="w-3 h-3" aria-hidden="true" />
+                <span>Quote</span>
+              </button>
+              {onReflectInSolis && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = (selectedText || selectedTextRef.current).trim();
+                    const chLabel = currentChapter?.title || `Chapter ${currentChapterIndex + 1}`;
+                    selectedTextRef.current = '';
+                    setSelectedText('');
+                    setSelectionPos(null);
+                    window.getSelection()?.removeAllRanges();
+                    onReflectInSolis({
+                      bookId: book.id,
+                      bookTitle: book.title,
+                      bookAuthor: book.author,
+                      resumeSpot: `Chapter ${currentChapterIndex + 1}`,
+                      progressPct: Math.round(((currentChapterIndex + 1) / Math.max(1, chapters.length)) * 100),
+                      quoteText: text,
+                      quoteLocation: chLabel,
+                      source: 'selection',
+                    });
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+                  title="Write your thoughts about this passage in Solis"
+                >
+                  <Feather className="w-3 h-3" aria-hidden="true" />
+                  <span>Solis</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

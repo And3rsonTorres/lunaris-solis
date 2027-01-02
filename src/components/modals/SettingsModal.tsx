@@ -718,21 +718,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
 
               {appMode === 'lunaris' && (
-                <label className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="font-medium text-[var(--text-normal)]">Online cover &amp; metadata lookup</div>
-                    <div className="text-[10px] text-[var(--text-faint)]">
-                      Off by default. When on, book titles/authors are sent to iTunes &amp; Open Library to fetch covers.
+                <>
+                  <label className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-[var(--text-normal)]">Daily Highlight Resurface on Home</div>
+                      <div className="text-[10px] text-[var(--text-faint)]">
+                        Show 3 rotating quotes from your books at the top of the Library Home shelf.
+                      </div>
                     </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    {...({ switch: '' } as Record<string, string>)}
-                    checked={settings.allowExternalMetadataLookup === true}
-                    onChange={(e) => onUpdateSettings({ ...settings, allowExternalMetadataLookup: e.target.checked })}
-                    data-testid="external-metadata-toggle"
-                  />
-                </label>
+                    <input
+                      type="checkbox"
+                      {...({ switch: '' } as Record<string, string>)}
+                      checked={settings.showDailyHighlightResurface !== false}
+                      onChange={(e) =>
+                        onUpdateSettings({ ...settings, showDailyHighlightResurface: e.target.checked })
+                      }
+                      data-testid="daily-resurface-toggle"
+                    />
+                  </label>
+
+                  <label className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-[var(--text-normal)]">Online cover &amp; metadata lookup</div>
+                      <div className="text-[10px] text-[var(--text-faint)]">
+                        Off by default. When on, book titles/authors are sent to iTunes &amp; Open Library to fetch covers.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      {...({ switch: '' } as Record<string, string>)}
+                      checked={settings.allowExternalMetadataLookup === true}
+                      onChange={(e) => onUpdateSettings({ ...settings, allowExternalMetadataLookup: e.target.checked })}
+                      data-testid="external-metadata-toggle"
+                    />
+                  </label>
+                </>
               )}
 
               <div className="rounded-xl bg-rose-950/20 border border-rose-900/30 p-3 space-y-2.5">

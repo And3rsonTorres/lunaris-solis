@@ -733,7 +733,7 @@ export const CommonplaceHighlightsHub: React.FC<CommonplaceHighlightsHubProps> =
                       type="button"
                       onClick={() => void handleDeleteWithUndo(h)}
                       aria-label="Delete highlight"
-                      className="touch-target sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-950/30 transition-colors"
+                      className="touch-target sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg text-[var(--text-faint)] hover:text-rose-500 hover:bg-rose-500/12 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>

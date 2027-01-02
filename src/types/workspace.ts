@@ -101,4 +101,12 @@ export interface WorkspaceSettings {
   // Privacy: when true, book titles/authors are sent to iTunes / Open Library to fetch covers & metadata.
   // Default false (opt-in).
   allowExternalMetadataLookup?: boolean;
+  // Home feed preference: show the Daily Highlight Resurface card on Library Home (default true when undefined).
+  showDailyHighlightResurface?: boolean;
+}
+
+export function isDailyHighlightResurfaceEnabled(
+  settings?: Pick<WorkspaceSettings, 'showDailyHighlightResurface'> | null
+): boolean {
+  return settings?.showDailyHighlightResurface !== false;
 }

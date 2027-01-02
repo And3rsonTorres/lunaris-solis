@@ -822,9 +822,10 @@ function ObsidianReaderWorkspace() {
       const storedWritingProfile = await getWritingProfile();
       const storedAllHighlights = await getAllHighlights();
       const storedLastOpened = await getLastOpenedBook();
-      const [storedWisdom, storedNotifs] = await Promise.all([
+      const [storedWisdom, storedNotifs, storedPodcasts] = await Promise.all([
         getWisdomState(),
         getNotificationsInbox(),
+        getPodcastEpisodes(),
       ]);
 
       setBooks(linkedBooks);
@@ -839,6 +840,8 @@ function ObsidianReaderWorkspace() {
       wisdomStateRef.current = storedWisdom;
       setNotificationsInbox(storedNotifs);
       notificationsInboxRef.current = storedNotifs;
+      setPodcastEpisodes(storedPodcasts);
+      podcastEpisodesRef.current = storedPodcasts;
       setTimePhase(getTemporalContext().phase);
       setClientNowMs(Date.now());
 
@@ -1050,6 +1053,23 @@ function ObsidianReaderWorkspace() {
             await dbSaveWritingProfile(pulledWriting.profile);
             setWritingEntries(pulledWriting.entries);
             setWritingProfile(pulledWriting.profile);
+            if (pulledWriting.podcasts || pulledWriting.tombstones?.deletedPodcastIds) {
+              const localTomb = await getSyncTombstones();
+              const mergedDeletedPods = {
+                ...(localTomb.deletedPodcastIds || {}),
+                ...(pulledWriting.tombstones?.deletedPodcastIds || {}),
+              };
+              await saveSyncTombstones({ ...localTomb, deletedPodcastIds: mergedDeletedPods });
+              const mergedPods = mergePodcastLists(
+                podcastEpisodesRef.current,
+                pulledWriting.podcasts,
+                mergedDeletedPods
+              );
+              await dbSavePodcastEpisodes(mergedPods);
+              const hydratedPods = await getPodcastEpisodes();
+              podcastEpisodesRef.current = hydratedPods;
+              setPodcastEpisodes(hydratedPods);
+            }
             if (pulledWriting.wisdom) {
               const mergedWisdom = mergeWisdomStates(wisdomStateRef.current, pulledWriting.wisdom);
               wisdomStateRef.current = mergedWisdom;
@@ -2667,8 +2687,9 @@ function ObsidianReaderWorkspace() {
             mergedTombstones.deletedPodcastIds || {}
           );
           await dbSavePodcastEpisodes(mergedPods);
-          podcastEpisodesRef.current = mergedPods;
-          setPodcastEpisodes(mergedPods);
+          const hydratedPods = await getPodcastEpisodes();
+          podcastEpisodesRef.current = hydratedPods;
+          setPodcastEpisodes(hydratedPods);
         }
         if (pulledWriting.talkItOutSessions || pulledWriting.tombstones?.deletedTalkSessionIds) {
           const localTalks = await getTalkItOutSessions();
@@ -2874,6 +2895,16 @@ function ObsidianReaderWorkspace() {
     setCards(merged);
     await dbSaveFlashcards(merged);
   }, [highlights, books, cards]);
+
+  const handleDeleteFlashcard = useCallback(async (cardId: string) => {
+    setCards((prev) => prev.filter((c) => c.id !== cardId));
+    await dbDeleteFlashcard(cardId);
+  }, []);
+
+  const handleRestoreFlashcard = useCallback(async (card: Flashcard) => {
+    setCards((prev) => [card, ...prev.filter((c) => c.id !== card.id)]);
+    await dbSaveFlashcard(card);
+  }, []);
 
   // Headway Daily Inspiration Handlers
   const handleAddInspirationToDeck = useCallback(async (inspiration: HeadwayInspiration) => {
@@ -4008,23 +4039,31 @@ function ObsidianReaderWorkspace() {
                       />
                     )}
 
-                    {/* Daily Highlight Resurface (deterministic 3-quote rotation across books) */}
-                    <DailyHighlightResurfaceCard
-                      books={books}
-                      highlights={allHighlights}
-                      onOpenHighlightsHub={() => {
-                        setPrimaryHub('vault');
-                        setActiveView('highlights');
-                      }}
-                      onOpenBook={(book, quote) => {
-                        handleOpenBookAtLocation(book, {
-                          page: quote?.pageNumber,
-                          chapterIndex: quote?.chapterIndex,
-                          highlightId: quote?.highlightId
-                        });
-                      }}
-                      onReflectInSolis={handleReflectInSolis}
-                    />
+                    {/* Daily Highlight Resurface (deterministic 3-quote rotation across books; optional in Settings) */}
+                    {settings.showDailyHighlightResurface !== false && (
+                      <DailyHighlightResurfaceCard
+                        books={books}
+                        highlights={allHighlights}
+                        onOpenHighlightsHub={() => {
+                          setPrimaryHub('vault');
+                          setActiveView('highlights');
+                        }}
+                        onOpenBook={(book, quote) => {
+                          handleOpenBookAtLocation(book, {
+                            page: quote?.pageNumber,
+                            chapterIndex: quote?.chapterIndex,
+                            highlightId: quote?.highlightId
+                          });
+                        }}
+                        onReflectInSolis={handleReflectInSolis}
+                        onDisablePermanently={() => {
+                          const next = { ...settingsRef.current, showDailyHighlightResurface: false };
+                          settingsRef.current = next;
+                          setSettings(next);
+                          void dbSaveSettings(next);
+                        }}
+                      />
+                    )}
 
                     {/* Reading Status & Favorites Shelf Pills (swipeable with native scroll-snap) */}
                     <div
@@ -4650,6 +4689,7 @@ function ObsidianReaderWorkspace() {
                 <HabitMeter
                   stats={habitStats}
                   goal={habitGoal}
+                  mode="reading"
                   onUpdateGoal={async (newGoal) => {
                     setHabitGoal(newGoal);
                     await saveHabitGoal(newGoal);
@@ -4673,6 +4713,8 @@ function ObsidianReaderWorkspace() {
                   cards={cards}
                   onReviewCard={handleReviewCard}
                   onCreateSampleCards={handleCreateSampleCards}
+                  onDeleteCard={handleDeleteFlashcard}
+                  onRestoreCard={handleRestoreFlashcard}
                 />
               </div>
             )}

@@ -1,7 +1,16 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Sparkles, Shuffle, X, Bookmark, Feather, BookOpen, ArrowRight } from 'lucide-react';
+import {
+  Sparkles,
+  Shuffle,
+  X,
+  Bookmark,
+  Feather,
+  BookOpen,
+  ArrowRight,
+  EyeOff,
+} from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { SolisReflectionPayload } from '@/lib/appLinks';
 import {
@@ -18,6 +27,7 @@ interface DailyHighlightResurfaceCardProps {
   onOpenHighlightsHub: () => void;
   onOpenBook: (book: Book, quote?: DailyResurfaceQuote) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  onDisablePermanently?: () => void;
 }
 
 const DISMISS_STORAGE_KEY = 'lunaris_daily_resurface_dismissed_v1';
@@ -28,6 +38,7 @@ export const DailyHighlightResurfaceCard: React.FC<DailyHighlightResurfaceCardPr
   onOpenHighlightsHub,
   onOpenBook,
   onReflectInSolis,
+  onDisablePermanently,
 }) => {
   const todayIso = getLocalTodayIso();
   const [shuffleOffset, setShuffleOffset] = useState(0);
@@ -62,20 +73,20 @@ export const DailyHighlightResurfaceCard: React.FC<DailyHighlightResurfaceCardPr
     <section
       aria-label="Daily Highlight Resurface"
       data-daily-resurface-card="true"
-      className="rounded-2xl bg-[var(--bg-secondary)]/90 border border-[var(--border-subtle)] p-4 space-y-3 shadow-sm"
+      className="rounded-2xl bg-[var(--bg-secondary)]/90 border border-[var(--border-subtle)] p-4 space-y-3 shadow-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+          <Sparkles className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
           <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-normal)]">
             Daily Highlight Resurface
           </h2>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-amber-950/50 border border-amber-700/40 text-amber-300">
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-amber-500/12 border border-amber-500/30 text-amber-500">
             {quotes.length} {quotes.length === 1 ? 'quote' : 'quotes'}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1 text-[11px]">
           <button
             type="button"
             onClick={() => setShuffleOffset((prev) => prev + 1)}
@@ -89,18 +100,31 @@ export const DailyHighlightResurfaceCard: React.FC<DailyHighlightResurfaceCardPr
           <button
             type="button"
             onClick={onOpenHighlightsHub}
-            className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/40 text-purple-200 font-medium flex items-center gap-1 transition-colors"
+            className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-[var(--accent)]/12 hover:bg-[var(--accent)]/20 border border-[var(--accent)]/30 text-[var(--accent)] font-medium flex items-center gap-1 transition-colors"
           >
             <Bookmark className="w-3 h-3" aria-hidden="true" />
             <span>Highlights ({highlights.length})</span>
             <ArrowRight className="w-3 h-3" aria-hidden="true" />
           </button>
 
+          {onDisablePermanently && (
+            <button
+              type="button"
+              onClick={onDisablePermanently}
+              aria-label="Turn off Daily Highlight Resurface on Home"
+              title="Turn off on Home (re-enable anytime in Settings)"
+              className="touch-target sm:min-w-0 sm:min-h-0 px-2 py-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] flex items-center gap-1 transition-colors"
+            >
+              <EyeOff className="w-3 h-3" aria-hidden="true" />
+              <span className="hidden sm:inline">Turn off</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleDismiss}
-            aria-label="Dismiss Daily Highlight Resurface for today"
-            title="Dismiss for today"
+            aria-label="Hide Daily Highlight Resurface for today"
+            title="Hide for today"
             className="touch-target sm:min-w-0 sm:min-h-0 p-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -152,7 +176,7 @@ export const DailyHighlightResurfaceCard: React.FC<DailyHighlightResurfaceCardPr
                           source: 'home',
                         })
                       }
-                      className="flex-1 py-1 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/40 text-amber-200 font-semibold flex items-center justify-center gap-1 transition-colors"
+                      className="flex-1 py-1 px-2 rounded-lg bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/30 text-amber-500 font-semibold flex items-center justify-center gap-1 transition-colors"
                     >
                       <Feather className="w-2.5 h-2.5" aria-hidden="true" />
                       <span>Reflect</span>
@@ -165,7 +189,7 @@ export const DailyHighlightResurfaceCard: React.FC<DailyHighlightResurfaceCardPr
                       onClick={() => onOpenBook(book, item)}
                       className="py-1 px-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium flex items-center justify-center gap-1 transition-colors"
                     >
-                      <BookOpen className="w-2.5 h-2.5 text-purple-400" aria-hidden="true" />
+                      <BookOpen className="w-2.5 h-2.5 text-[var(--accent)]" aria-hidden="true" />
                       <span>Open</span>
                     </button>
                   )}

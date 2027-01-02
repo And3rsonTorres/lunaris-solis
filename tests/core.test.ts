@@ -14,7 +14,7 @@ import {
 } from '@/lib/rss/rssParser';
 import { isPrivateOrReservedIp } from '@/lib/rss/ssrfGuard';
 import { buildSegmentsFromWordInfo, buildTtsInteractionsPayload } from '@/lib/ai/geminiHelpers';
-import { normalizeWorkspaceTheme } from '@/types/workspace';
+import { isDailyHighlightResurfaceEnabled, normalizeWorkspaceTheme } from '@/types/workspace';
 import { getNotificationDiagnostics } from '@/lib/notifications/notificationEngine';
 import {
   buildPodcastMarkdownExport,
@@ -32,13 +32,14 @@ import {
   lockGateAfterSprint,
   recordDraftWordChange,
 } from '@/lib/writing/talkItOutGate';
-import { mergeTalkItOutSessions } from '@/lib/storage/idb';
+import { applyLocalPodcastAudioFlags, mergeTalkItOutSessions } from '@/lib/storage/idb';
 import {
   decodeBrainVaultCapture,
   encodeBrainVaultCapture,
   formatBrainVaultCaptureNote,
 } from '@/lib/appLinks';
 import type { Book, BookHighlight } from '@/types/book';
+import type { PodcastEpisode } from '@/types/writing';
 
 const repoRoot = process.cwd();
 let passed = 0;
@@ -455,6 +456,29 @@ test('LUNCAP1_ Brain Vault capture round-trips cleanly, rejects javascript: URLs
   assert.ok(note.content.includes('[[Deep Questions Ep. 42]]'));
   assert.ok(note.content.includes('`14:32`'));
   assert.ok(note.tags.includes('brain-vault') && note.tags.includes('vespera'));
+});
+
+// 11. Local WAV Podcast Hydration & Daily Highlight Resurface Preference
+test('Local WAV audio flags survive script edits/Turso pulls & Daily Highlight Resurface defaults ON', () => {
+  const episodes = [
+    { id: 'pod-older', title: 'Older Ep', createdAt: 100, updatedAt: 100 },
+    { id: 'pod-wav', title: 'Saved WAV Ep', createdAt: 200, updatedAt: 300 },
+  ] as unknown as PodcastEpisode[];
+
+  const hydrated = applyLocalPodcastAudioFlags(episodes, [
+    'obsidian_podcast_episodes',
+    'obsidian_podcast_audio_pod-wav',
+  ]);
+  assert.equal(hydrated.length, 2);
+  assert.equal(hydrated[0].id, 'pod-wav');
+  assert.equal(hydrated[0].hasLocalAudio, true);
+  assert.equal(hydrated[1].id, 'pod-older');
+  assert.equal(hydrated[1].hasLocalAudio, false);
+
+  assert.equal(isDailyHighlightResurfaceEnabled(undefined), true);
+  assert.equal(isDailyHighlightResurfaceEnabled({}), true);
+  assert.equal(isDailyHighlightResurfaceEnabled({ showDailyHighlightResurface: true }), true);
+  assert.equal(isDailyHighlightResurfaceEnabled({ showDailyHighlightResurface: false }), false);
 });
 
 console.log(`\nALL ${passed} CORE TESTS PASSED`);

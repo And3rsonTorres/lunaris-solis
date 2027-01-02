@@ -66,7 +66,6 @@ import {
   saveHabitLogs,
   getHabitGoal,
   saveHabitGoal,
-  logReadingSession,
   logWritingSession,
   computeHabitStats,
   generateDailyReadingMarkdownNote,
@@ -334,8 +333,9 @@ export const StandaloneWriterApp: React.FC = () => {
             mergedDeletedPods
           );
           await dbSavePodcastEpisodes(mergedPods);
-          podcastEpisodesRef.current = mergedPods;
-          setPodcastEpisodes(mergedPods);
+          const hydratedPods = await getPodcastEpisodes();
+          podcastEpisodesRef.current = hydratedPods;
+          setPodcastEpisodes(hydratedPods);
         }
         if (pulledWriting.talkItOutSessions || pulledWriting.tombstones?.deletedTalkSessionIds) {
           const localTomb = await getSyncTombstones();
@@ -1240,12 +1240,13 @@ export const StandaloneWriterApp: React.FC = () => {
             <HabitMeter
               stats={habitStats}
               goal={habitGoal}
+              mode="writing"
               onUpdateGoal={async (newGoal) => {
                 setHabitGoal(newGoal);
                 await saveHabitGoal(newGoal);
               }}
               onLogMinutes={async (mins) => {
-                await logReadingSession(mins, 0, 'Reading Session');
+                await logWritingSession(mins, 0, 0, 'Focus Writing Sprint');
                 const updated = await getHabitLogs();
                 setHabitLogs(updated);
               }}

@@ -607,6 +607,28 @@ function writeLocalStorageArray<T>(key: string, items: T[]): void {
   }
 }
 
+// Pure helper to attach local IndexedDB WAV availability flags without stripping or mutating storage metadata
+export function applyLocalPodcastAudioFlags(
+  episodes: PodcastEpisode[],
+  allKeyNames: Iterable<string>
+): PodcastEpisode[] {
+  const keySet = new Set(Array.from(allKeyNames, (k) => String(k)));
+  return episodes
+    .map((ep) => ({
+      ...ep,
+      hasLocalAudio: keySet.has(`${KEYS.PODCAST_AUDIO_PREFIX}${ep.id}`),
+    }))
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+export async function hydratePodcastLocalAudioFlags(
+  episodes: PodcastEpisode[]
+): Promise<PodcastEpisode[]> {
+  if (!Array.isArray(episodes) || episodes.length === 0) return [];
+  const allKeys = (await keys()).map((k) => String(k));
+  return applyLocalPodcastAudioFlags(episodes, allKeys);
+}
+
 // Solis & Lunaris Podcast Episodes + Local WAV Audio Blobs
 export async function getPodcastEpisodes(): Promise<PodcastEpisode[]> {
   let stored = await get<PodcastEpisode[]>(KEYS.PODCAST_EPISODES);
@@ -618,13 +640,7 @@ export async function getPodcastEpisodes(): Promise<PodcastEpisode[]> {
     }
   }
   if (!Array.isArray(stored)) return [];
-  const allKeys = new Set((await keys()).map((k) => String(k)));
-  return stored
-    .map((ep) => ({
-      ...ep,
-      hasLocalAudio: allKeys.has(`${KEYS.PODCAST_AUDIO_PREFIX}${ep.id}`),
-    }))
-    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+  return hydratePodcastLocalAudioFlags(stored);
 }
 
 export async function savePodcastEpisodes(episodes: PodcastEpisode[]): Promise<void> {
@@ -640,7 +656,7 @@ export async function savePodcastEpisode(episode: PodcastEpisode): Promise<Podca
     (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
   );
   await savePodcastEpisodes(next);
-  return next;
+  return hydratePodcastLocalAudioFlags(next);
 }
 
 export async function deletePodcastEpisode(episodeId: string): Promise<PodcastEpisode[]> {
@@ -649,7 +665,7 @@ export async function deletePodcastEpisode(episodeId: string): Promise<PodcastEp
   await savePodcastEpisodes(next);
   await del(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`);
   await recordPodcastDeletionTombstone(episodeId);
-  return next;
+  return hydratePodcastLocalAudioFlags(next);
 }
 
 export async function savePodcastAudioBlob(episodeId: string, blob: Blob): Promise<void> {
